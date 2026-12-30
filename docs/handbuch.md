@@ -18,7 +18,7 @@ Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstel
 ## Erste Schritte
 
 1. **Spiele** öffnen und das Spiel auswählen. Steam wird über die Bibliotheken und App-Manifeste gelesen. Dazu kommen Spiele, die in Steam von Hand hinzugefügt wurden. Proton, Steam Linux Runtime und andere Werkzeuge erscheinen nicht in der Liste. Für Heroic, Faugus, Bottles, Lutris und lokale Desktop-Einträge liest die App unterstützte JSON-, YAML- oder Desktop-Dateien. Befehle daraus führt sie nie aus. Fehlt ein Titel, über **Ordner** das vollständige Spielverzeichnis hinzufügen. Nennt ein Launcher nur das Programm, zum Beispiel in `bin/x64`, sucht die App den Spielordner darüber. Lässt er sich nicht sicher bestimmen, durchsucht sie auch die umgebenden Ordner, aber nie über den Bibliotheksordner, das Benutzerverzeichnis, das Laufwerk oder `Program Files` hinaus.
-2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
+2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Freischaltungen für NVIDIA-Karten stehen daneben unter **Unlocks**. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
 3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Die App zeigt den Fortschritt, und der Download lässt sich abbrechen. Von selbst endet er erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und DLLs werden ebenfalls akzeptiert. Nur Dateien aus vertrauenswürdiger Quelle verwenden. Der Manager prüft PE-Architektur, Exportnamen, Produktversion und SHA-256. Er verifiziert keine Authenticode-Signaturen.
 4. Für jede gefundene Datei festlegen, welche Version das Profil verwendet. **Original des Spiels** steht für die Datei, die das Spiel selbst mitbringt. Auch die installierte Version lässt sich fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Im Katalog wird nur ausgewählt, getauscht wird noch nichts. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Native Linux-Bibliotheken mit der Endung `.so` werden im Inventar aufgeführt und bleiben unverändert.
 5. **Profile** öffnen. Eine Vorlage oder ein vorhandenes Profil als Ausgangspunkt wählen, Einstellungen anpassen und einen Namen vergeben. Eine Vorlage setzt die DLL-Auswahl auf **Original des Spiels** zurück, deshalb zuerst die Vorlage und danach die Versionen im Katalog wählen. **Speichern** merkt sich das Profil. Spieldateien und aktives Profil bleiben dabei, wie sie sind.
@@ -86,11 +86,77 @@ Andere Launcher benötigen die Werte in der eigenen Umgebung. Der Direktstart ei
 - Für lokale DLL-Pins die Quelle **Lokale Spieldateien** wählen. GE/CachyOS-Upgrade und NGX-Updater sind alternative Quellen. Die verfügbaren Optionen hängen von der installierten Proton-Version ab.
 - Modus, SR- und RR-Modell sind getrennt. Auf RTX 20 und 30 mit K beginnen. Für die Wirksamkeitskontrolle den DLSS-Indikator im Spiel prüfen. Ein gesetzter Wert in der Startvorschau dokumentiert die Anforderung.
 - Nur einen Erzeuger für Zwischenbilder verwenden. Bei externen Verfahren das integrierte FG deaktivieren. DLSS FG benötigt passende Spielunterstützung, Smooth Motion oder VFG arbeiten auf dem fertigen Bild. DLSS Unlocked, OptiScaler, dlssg-open, SM86 und lsfg-vk erfordern eine passende externe Installation. Für Proxy-Mods den tatsächlich installierten Dateinamen wählen. Den internen Mod-Modus im zugehörigen Menü einstellen.
-- TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Tests `nvhdr doctor` und `nvvfg doctor` lassen sich unter **System** gezielt aufrufen. Der VFG-Test kann GPU-Arbeit auslösen.
+- TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` lassen sich unter **System** gezielt aufrufen. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.
 - Keine Mods oder DLL-Wechsel bei geschützten Spielen. Die Suche nach Anti-Cheat-Dateien und die Prüfung laufender Prozesse sind unvollständig, insbesondere bei getrennten Prefixes und Sandboxes. Fehlende Treffer sind keine Freigabe.
 - Ein Spiel gilt als geschützt, wenn bekannte Dateien oder Ordner eines Anti-Cheats gefunden werden oder das Steam-Spiel in der eingebauten Liste von [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet) mit einem Anti-Cheat steht. Die Liste ist eine Momentaufnahme und unvollständig. VAC und FairFight prüfen anders und führen nur zu einem Hinweis. Auch dort keine veränderten Dateien online verwenden.
 - Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften DLSS-Dateien und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt.
-- Treiber- und Tensor-Unlocks werden lesend erfasst. Der Manager installiert weder Treiber noch Firmware und ändert keine Kernelparameter. Ein Kernelhinweis zum letzten Start oder Resume ist kein Leistungsnachweis.
+- Unlocks gehören zur Grafikkarte und nicht zum Spielprofil. Sie stehen auf der eigenen Seite [Unlocks](#unlocks). Die App erkennt sie und schreibt auf Wunsch ein Skript zum Einrichten oder Zurücknehmen. Ausführen musst du es selbst im Terminal.
+
+## Unlocks
+
+Manche NVIDIA-Karten sind ab Werk gebremst oder nutzen eine Fähigkeit nicht. Freie Projekte heben einzelne dieser Grenzen auf. Die Seite **Unlocks** zeigt für jede Karte Chip, Generation, Treiber, Version und Speicherfenster, dazu jeden bekannten Unlock mit seinem Zustand. Oben steht, welcher Treiber geladen ist und ob der Community-Treiber nvdriver eine Karte steuert.
+
+**Wichtig vorab:** Die Befehle zum Einrichten stammen aus den Quellen der Projekte. Der DLSS Manager hat sie nur gelesen und noch nie ausgeführt. Es gibt keinen Test auf echter Hardware, weder für das Einrichten noch für den Rückweg. Ein Fehlschlag kann bedeuten, dass der Rechner nicht normal startet. Halte den Rückweg bereit, bevor du anfängst.
+
+### Was die Unlocks bringen
+
+| Unlock | Bringt | Bringt nicht |
+|---|---|---|
+| Tensor-Durchsatz (gpu-unlock, turing-unlock, nvdriver) | Hebt die halbierte Rate der Tensor-Kerne auf. Schnellere KI-Berechnungen und Bildgenerierung in FP16 und BF16, auf RTX 20 nur in FP16. | Keinen Gewinn in Spielen. Bei GGUF-Modellen in Q4 fast nichts. RTX 50 wird nicht unterstützt. |
+| Resizable BAR | Der Prozessor erreicht den ganzen Grafikspeicher auf einmal. Voraussetzung für P2P. Wird im BIOS/UEFI eingeschaltet. | Keinen zugesagten Gewinn in Spielen. Je nach Titel ändert sich nichts oder es wird langsamer. |
+| P2P zwischen zwei Karten | Direkter Datenaustausch für KI-Modelle, die auf mehrere Karten verteilt sind. | Nichts mit nur einer Karte und nichts in Spielen. |
+| NVENC-Sitzungen (nvdriver) | Mehr gleichzeitige Video-Encoder-Sitzungen. | Eine einzelne Aufnahme wird weder schneller noch besser. |
+| Abgeschaltete TPCs (nvdriver) | Versuch, abgeschaltete Recheneinheiten auf RTX-40-Karten einzuschalten. Sehr experimentell. | Ein Nutzen ist nicht belegt. |
+
+### Was die Zustände bedeuten
+
+- **Angefordert:** Eine Einstellung verlangt den Unlock. Ob er wirkt, ist damit nicht gesagt.
+- **Gemeldet:** Kernel oder Treiber melden für diesen Start Erfolg. Das belegt den Eingriff, nicht das Tempo. Das zeigt erst eine Messung vorher und nachher.
+- **Unbekannt:** Es fehlt ein Nachweis, zum Beispiel weil dein Benutzer das Kernel-Protokoll nicht lesen darf. Das heißt nicht, dass der Unlock fehlt.
+- **Nach Standby verloren:** Die Karte wurde zwischendurch abgeschaltet und die Freischaltung ist weg.
+
+Unter jedem Zustand stehen die Nachweise mit Quelle und Zeit.
+
+### Risiken
+
+- Zu den Projekten gibt es einzelne Berichte über harte Abstürze, fehlendes Bild beim Start, Karten, die nach dem Standby ausfallen, und falsche Rechenergebnisse ohne Fehlermeldung. Der Plan nennt die Risiken für deine Karte und verlinkt die Berichte.
+- Das Projekt turing-unlock warnt vor möglichen Hardwareschäden durch höhere Leistungsaufnahme.
+- Falsch eingerichtetes P2P kann Daten verlieren, obwohl der Treiber OK meldet. Die dafür nötige Option `iommu=pt` schwächt den Schutz vor fremden DMA-Zugriffen.
+- nvdriver rät selbst vom täglichen Einsatz auf dem Desktop ab.
+- NVIDIAs Treiberlizenz verbietet das Umgehen technischer Beschränkungen. Folgen für die Garantie sind ungeklärt.
+
+### Einrichten mit Probelauf
+
+1. **Einrichten …** beim gewünschten Unlock öffnen. Hürden und Risiken lesen, auch die verlinkten Berichte.
+2. **Probelauf** gewählt lassen. Das Modul wird installiert, die Startkonfiguration bleibt unverändert. Du trägst die Option einmal von Hand im Startmenü ein. Sie gilt nur für diesen einen Start.
+3. Unter **Rückweg** das Skript speichern, am besten auch auf einem anderen Gerät.
+4. Das Kästchen zu den Risiken ankreuzen und **Im Terminal öffnen** wählen, oder das Skript kopieren und selbst starten. Es hält bei Handgriffen an, fragt selbst nach dem Passwort und startet den Rechner nicht neu. Die App läuft nie mit Administratorrechten.
+5. Neu starten und prüfen. Erst nach einem gelungenen Probelauf **Dauerhaft einrichten** wählen.
+
+Die Quellen der Projekte landen in `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/quellen/`, die geöffneten Skripte daneben in `unlocks/`. Für Resizable BAR, P2P und nvdriver beschreibt der Plan vor allem Handgriffe und verweist auf die Anleitungen der Projekte.
+
+### Prüfen
+
+Wurde ein Skript aus der App geöffnet, steht oben auf der Seite **Einrichtung prüfen**, bis du es abschließt oder verwirfst. Das Prüfskript liest nur. Es zeigt die Meldungen des Moduls, ob alle Karten da sind und ob die Karte Fehler meldet. Danach **Erneut prüfen** wählen. Für das Tempo misst du außerhalb der App dieselbe Berechnung vor und nach dem Unlock und trägst die Werte unter **Messungen → Tensor-Durchsatz vergleichen** ein. P2P erst benutzen, wenn ein kopiertes Muster in beide Richtungen Byte für Byte stimmt.
+
+### Rückweg
+
+- **Rechner startet nicht mehr:** Im Startmenü den Eintrag bearbeiten (bei GRUB mit der Taste `e`) und die Option `gpu_unlock.targets=…` oder `turing_unlock.targets=…` löschen. Nach einem Probelauf genügt ein normaler Neustart.
+- **Rechner startet:** **Zurücknehmen …** öffnen und das Skript wie beim Einrichten ausführen. Es entfernt die Startoption und auf Wunsch die Pakete. Nach einem beendeten Probelauf fehlt dieser Knopf, weil nichts mehr eingetragen ist. Dann hilft das gespeicherte Rückweg-Skript.
+- **Karte verhält sich danach noch seltsam:** Rechner ganz ausschalten und vom Strom trennen. Der Tensor-Unlock steht nur in Registern der Karte.
+
+### Kommandozeile
+
+`dlss-manager --json` gibt den Bericht als JSON aus. `--plan` gibt ein Skript aus und führt nichts aus.
+
+```sh
+dlss-manager --plan gpu_unlock 0000:01:00.0 --trial > einrichten.sh
+dlss-manager --plan gpu_unlock 0000:01:00.0 --verify
+dlss-manager --plan gpu_unlock 0000:01:00.0 --undo > rueckweg.sh
+dlss-manager --plan p2p 0000:01:00.0,0000:02:00.0
+```
+
+Möglich sind `gpu_unlock`, `turing_unlock`, `resizable_bar`, `nvdriver_tensor`, `nvdriver_nvenc`, `nvdriver_tpc`, `nvdriver_p2p`, `nvdriver_resizable_bar` und `p2p`. Die PCI-Adresse steht auf der Seite **Unlocks**. `--undo` beschreibt den Rückweg vom jetzigen Zustand aus, vor dem Einrichten also den Rückweg, den das Einrichten braucht. Bei falschen Angaben endet der Aufruf mit Code 2, ohne passenden Plan mit Code 1.
 
 ## Messungen
 

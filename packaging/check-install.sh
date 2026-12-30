@@ -26,7 +26,8 @@ refused() {
     fi
 }
 says() { grep -Fq -e "$1" "$log" || { cat "$log"; echo "Fehlt in der Ausgabe: $1" >&2; exit 1; }; }
-listing() { find "$HOME" -path "$data" -prune -o -print | sort; }
+# Graphics drivers keep caches of their own once a window was open.
+listing() { find "$HOME" \( -path "$data" -o -path "$HOME/.cache" \) -prune -o -print | sort; }
 
 # Files as version 1.0.0-alpha.1 left them, with a program that is still running.
 printf 'fremd\n' > "$testdir/foreign"

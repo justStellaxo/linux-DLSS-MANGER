@@ -677,10 +677,11 @@ fn doubtful(s: &Snapshot) -> Vec<String> {
         .map(|r| r.relative.display().to_string())
         .collect()
 }
+#[cfg(test)]
 pub fn restore(data: &Path, dir: &Path) -> Result<String> {
     restore_as(data, dir, false)
 }
-/// `agreed`: the user wants the backup back even if the file may belong to an update by now.
+/// Takes a swap back. `agreed`: the user wants the backup back even if the file may belong to an update by now.
 pub fn restore_as(data: &Path, dir: &Path, agreed: bool) -> Result<String> {
     let _guard = lock(data)?;
     let mut s = load_settled(data, dir)?;

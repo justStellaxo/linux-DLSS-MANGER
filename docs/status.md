@@ -26,7 +26,7 @@ Alles hier ist nur mit nachgebauten Daten geprüft, sofern nichts anderes dabeis
 
 ## Tests
 
-Auf dem aktuellen Stand laufen 279 Tests der App und 57 der Bibliothek `gpu-unlocker`, alle erfolgreich. Clippy und Formatierung sind fehlerfrei. Der Tausch mit echten NVIDIA-DLLs und der Abruf aus dem Live-Katalog laufen als gesonderte Prüfungen. Die Testreihe lief auch auf einem GitHub-Rechner durch, zuletzt mit einem Stand vom selben Tag.
+Auf dem aktuellen Stand laufen 298 Tests der App und 57 der Bibliothek `gpu-unlocker`, alle erfolgreich. Clippy und Formatierung sind fehlerfrei. Der Tausch mit echten NVIDIA-DLLs und der Abruf aus dem Live-Katalog laufen als gesonderte Prüfungen. Die Testreihe lief auch auf einem GitHub-Rechner durch, zuletzt mit einem Stand vom selben Tag.
 
 ## Fenstertest
 
@@ -51,6 +51,18 @@ Eine vollständige Durchsicht am 30. Dezember fand 32 Fehler. Ein Weg, auf dem O
 - Meldungen der externen Prüfprogramme für TrueHDR und Video FG gingen verloren, wenn sie Probleme fanden.
 
 Auch die damals offenen Punkte sind umgesetzt: beschädigte Sicherungsprotokolle werden sichtbar, Profile und Sicherungen lassen sich verwalten, die Seite „Sicherungen“ liest nicht mehr ständig alles neu, und Steam als Flatpak hat einen eigenen Ablauf.
+
+## Unabhängige Prüfung vor dem Hardwaretest
+
+Eine zweite, unabhängige Prüfung am 30. Dezember fand sieben Fehler, darunter Wege, auf denen die App eine getauschte Datei für das Original hielt. Alle sieben sind behoben und mit Tests abgesichert, auch hier nur mit nachgebauten Spielen.
+
+- **Verschobene Spiele:** Die App erkennt sie am neuen Ort an ihren getauschten Dateien, fragt nach und überträgt Wechsel und Profile. Bis dahin bleiben Sicherungen und Originale erhalten.
+- **Verknüpfte Spielordner:** Steam-Spiele werden auch hinter Verknüpfungen und bei Steam als Flatpak erkannt. Fehlt die Steam-Datei zum Spiel, sperrt die App den Wechsel und nennt den Grund.
+- **Start ohne Profil:** Der Starter prüft Anti-Cheat, laufende Updates und getauschte Dateien jetzt auch ohne aktives Profil.
+- **Spielupdates:** Hat Steam das Spiel seit dem Wechsel aktualisiert, fragt die App vor dem Zurückholen des Originals. Bei Sicherungen aus älteren Versionen der App fehlt die Angabe dafür, dort fragt sie nicht.
+- **Uhrzeit:** Die Reihenfolge der Wechsel hängt nicht mehr von der Uhr ab.
+- **Unlesbare Dateien:** Eine getauschte Datei, die sich nicht lesen lässt, gilt nicht mehr als Original.
+- **Beschädigte DLLs:** Sie werden abgelehnt, statt die App zu beenden.
 
 ## Unlocks
 

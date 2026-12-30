@@ -165,8 +165,27 @@ pub fn inspect(kind: usize, data: &[u8]) -> Result<String> {
 }
 /// Internal name and product version.
 fn describe_dll(data: &[u8]) -> Result<(String, String)> {
+    // Pelite reads all structures in place. Some of them it does not check for their alignment,
+    // which a damaged file can break in the headers, the sections and the resources.
+    let number = |at: usize, len: usize| {
+        let bytes = data.get(at..at.checked_add(len)?)?.iter().rev();
+        Some(bytes.fold(0, |n, b| n << 8 | usize::from(*b)))
+    };
+    let header = number(0x3c, 4).filter(|at| at % 8 == 0);
+    let size = header.and_then(|at| number(at.checked_add(20)?, 2));
+    ensure!(
+        size.is_some_and(|n| n >= 112 && n % 8 == 0),
+        "Ungültiges PE-Abbild"
+    );
     let pe =
         pelite::PeFile::from_bytes(data).map_err(|_| anyhow::anyhow!("Ungültiges PE-Abbild"))?;
+    let mut sections = pe.section_headers().iter();
+    let resources = pe.data_directory().get(2);
+    ensure!(
+        sections.all(|s| s.VirtualAddress % 8 == s.PointerToRawData % 8)
+            && resources.is_none_or(|d| d.VirtualAddress % 8 == 0),
+        "Ungültiges PE-Abbild"
+    );
     ensure!(
         pe.file_header().Machine == 0x8664 && pe.file_header().Characteristics & 0x2000 != 0,
         "Nur x86-64-DLLs"
@@ -679,6 +698,36 @@ fn imports_the_right_files_of_an_archive() {
     assert_eq!(items(dir.path()).len(), 2);
 }
 
+#[test]
+fn damaged_headers_are_refused() {
+    let kind = 0;
+    let name = NAMES[kind];
+    let good = crate::testpe::dll(name, [3, 7, 0, 0], b"");
+    assert!(inspect(kind, &good).is_ok());
+    let pe = u32::from_le_bytes(good[0x3c..0x40].try_into().unwrap()) as usize;
+    for size in [0, 1, 96, 108, 113, 114, 241, 250, 0xfffe, 0xffff_u16] {
+        let mut bad = good.clone();
+        bad[pe + 20..pe + 22].copy_from_slice(&size.to_le_bytes());
+        assert!(inspect(kind, &bad).is_err(), "{size}");
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = |max: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % max as u64) as usize
+    };
+    for _ in 0..50_000 {
+        let mut bad = good.clone();
+        for _ in 0..=random(4) {
+            let at = random(good.len().min(0x600));
+            bad[at] = random(256) as u8
+        }
+        bad.truncate(good.len() - random(4) / 3 * random(good.len()));
+        let _ = inspect(kind, &bad);
+        let _ = signature(kind, &bad);
+    }
+}
 #[test]
 fn versions_sort_as_numbers() {
     let mut all = ["310.9.16.0", "310.10.0.0", "3.7.20", "v310.10.1", "2.0", ""];

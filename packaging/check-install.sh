@@ -75,7 +75,7 @@ printf '{"root":"%s","selected":"Example","profiles":{"Example":{"fps":77}}}\n' 
 printf 'unverändert\n' > "$data/backups/sentinel"
 ./install.sh > "$log"
 grep -Fx 'unverändert' "$data/backups/sentinel"
-test "$("$app" --run "$key" /usr/bin/printenv DXVK_FRAME_RATE)" = 77
+test "$("$app" --run "$key" /usr/bin/printenv VKD3D_FRAME_RATE)" = 77
 if test -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}"; then
     timeout 25 "$app" --smoke-test
 fi

@@ -17,6 +17,8 @@ case "$bin" in
 esac
 test -x ./dlss-manager && test -s ./uninstall.sh && test -s ./dlss-manager.svg && test -s ./LICENSE && test -s ./THIRD-PARTY-NOTICES.txt ||
     fail "Das Archiv ist unvollständig. Bitte neu entpacken."
+./dlss-manager --version > /dev/null ||
+    fail "Das Programm startet auf diesem System nicht. Es braucht Linux x86-64 mit glibc 2.28 oder neuer." "Es wurde nichts geändert."
 
 apps="$data/applications"
 icons="$data/icons/hicolor/scalable/apps"

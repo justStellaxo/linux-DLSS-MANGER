@@ -1,11 +1,14 @@
 #!/bin/sh
+# Build the package below dist/. With --local it may need the C library of this computer.
 set -eu
+case "$*" in "" | --local) ;; *) echo "Usage: package.sh [--local]" >&2; exit 1 ;; esac
 cd "$(dirname "$0")/.."
 notices=$(mktemp)
 trap 'rm -f -- "$notices"' EXIT
 packaging/third-party-notices.py "$notices"
 cargo build --locked --release -j "${JOBS:-2}"
 program=${CARGO_TARGET_DIR:-target}/release/dlss-manager
+packaging/check-glibc.sh "$program" "$@"
 version=$("$program" --version | cut -d' ' -f3)
 name=dlss-manager-"$version"-linux-$(uname -m)
 stage=$(mktemp -d)

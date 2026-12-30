@@ -1,8 +1,9 @@
 #!/bin/sh
 # Exercise the packaged application without touching an existing installation.
 set -eu
-cd "$(dirname "$0")/../dist"
-test "$#" -eq 1 || { echo "Usage: check-install.sh archive-name.tar.gz" >&2; exit 1; }
+packaging=$(cd "$(dirname "$0")" && pwd)
+cd "$packaging/../dist"
+case "$#${2:-}" in 1 | 2--local) ;; *) echo "Usage: check-install.sh archive-name.tar.gz [--local]" >&2; exit 1 ;; esac
 file=$(basename "$1")
 sha256sum -c "$file.sha256"
 testdir=$(mktemp -d)
@@ -11,6 +12,7 @@ trap 'test -z "$old" || kill "$old" 2>/dev/null || true; chmod -R u+w "$testdir"
 tar -xzf "$file" -C "$testdir"
 cd "$testdir/${file%.tar.gz}"
 archive=$PWD
+"$packaging/check-glibc.sh" ./dlss-manager ${2:+"$2"}
 export HOME="$testdir/Test User"
 export XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config"
 app="$HOME/.local/bin/dlss-manager"

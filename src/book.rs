@@ -1,0 +1,332 @@
+//! The profile file of one installation: saved profiles plus the activated state.
+use crate::{
+    profile::{Profile, id},
+    storage,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const SCHEMA: u64 = 2;
+
+/// An entry this version cannot use. The original JSON is written back unchanged.
+#[derive(Clone, Debug)]
+pub struct Damaged {
+    raw: Value,
+    pub reason: String,
+}
+impl Damaged {
+    /// Whether the entry may ask for particular files or an installed proxy.
+    pub fn needs_files(&self) -> bool {
+        let proxy = match &self.raw["fg"] {
+            Value::Null => false,
+            Value::Number(n) => !n.as_u64().is_some_and(|n| n < 6),
+            v => ["optiscaler", "dlss_unlocked"].iter().any(|k| v == k),
+        };
+        let pins = match &self.raw["dlls"] {
+            Value::Null => false,
+            Value::Object(m) => !m.is_empty(),
+            _ => true,
+        };
+        !self.raw.is_object() || proxy || pins
+    }
+}
+#[derive(Default, Clone)]
+pub struct Book {
+    pub root: PathBuf,
+    /// Name of the activated profile, empty before the first activation.
+    pub selected: String,
+    /// The profile as it was activated. Later saves leave it alone.
+    pub active: Option<Profile>,
+    pub active_damaged: Option<Damaged>,
+    pub profiles: BTreeMap<String, Profile>,
+    pub damaged: BTreeMap<String, Damaged>,
+    pub notice: String,
+}
+pub fn file(data: &Path, root: &Path) -> PathBuf {
+    data.join("profiles").join(format!("{}.json", id(root)))
+}
+fn parse(raw: Value) -> Result<Profile, Damaged> {
+    serde_json::from_value::<Profile>(raw.clone())
+        .map_err(|e| e.to_string())
+        .and_then(|p| p.validate().map(|_| p).map_err(|e| e.to_string()))
+        .map_err(|reason| Damaged { raw, reason })
+}
+fn schema(v: &Value) -> Result<u64> {
+    match v.get("schema") {
+        None => Ok(1),
+        Some(n) => n.as_u64().context("Formatangabe der Profildatei ungültig"),
+    }
+}
+impl Book {
+    pub fn read(path: &Path) -> Result<Self> {
+        let mut v: Value = storage::load(path).context("Profildatei nicht lesbar")?;
+        let version = schema(&v)?;
+        ensure!(
+            (1..=SCHEMA).contains(&version),
+            "Die Profildatei stammt aus einer neueren Version des DLSS Managers"
+        );
+        let mut b = Self {
+            root: serde_json::from_value(v["root"].take())
+                .context("Spielordner fehlt in der Profildatei")?,
+            selected: v["selected"].as_str().unwrap_or_default().into(),
+            ..Default::default()
+        };
+        let Value::Object(list) = v["profiles"].take() else {
+            bail!("Profilliste fehlt in der Profildatei")
+        };
+        for (name, raw) in list {
+            match parse(raw) {
+                Ok(p) => {
+                    b.profiles.insert(name, p);
+                }
+                Err(d) => {
+                    b.damaged.insert(name, d);
+                }
+            }
+        }
+        if version == 1 {
+            // alpha.1 started whatever was saved under the selected name.
+            b.active = b.profiles.get(&b.selected).cloned();
+            b.active_damaged = b.damaged.get(&b.selected).cloned();
+        } else if !v["active"].is_null() {
+            match parse(v["active"].take()) {
+                Ok(p) => b.active = Some(p),
+                Err(d) => b.active_damaged = Some(d),
+            }
+        }
+        Ok(b)
+    }
+    pub fn open(data: &Path, root: &Path) -> Result<Self> {
+        let path = file(data, root);
+        if path.try_exists()? {
+            let b = Self::read(&path)?;
+            ensure!(
+                b.root == root,
+                "Die Profildatei gehört zu einem anderen Spielordner"
+            );
+            return Ok(b);
+        }
+        let mut b = Self {
+            root: root.into(),
+            ..Default::default()
+        };
+        let global = data.join("global.json");
+        let mut profile = Profile::default();
+        if global.exists() {
+            match storage::load::<Value>(&global)
+                .map_err(|e| e.to_string())
+                .and_then(|v| parse(v).map_err(|d| d.reason))
+            {
+                Ok(p) => profile = p,
+                Err(e) => b.notice = format!("Globale Vorgabe nicht verwendet · {e}"),
+            }
+        }
+        profile.dlls.clear();
+        b.profiles.insert("Standard".into(), profile);
+        Ok(b)
+    }
+    fn store(&self, path: &Path) -> Result<()> {
+        if path.exists() && schema(&storage::load(path)?)? < SCHEMA {
+            storage::keep_copy(path, &path.with_extension("alpha1.json"))?;
+        }
+        let mut profiles = serde_json::Map::new();
+        for (name, d) in &self.damaged {
+            profiles.insert(name.clone(), d.raw.clone());
+        }
+        for (name, p) in &self.profiles {
+            profiles.insert(name.clone(), serde_json::to_value(p)?);
+        }
+        let active = match (&self.active, &self.active_damaged) {
+            (Some(p), _) => serde_json::to_value(p)?,
+            (None, Some(d)) => d.raw.clone(),
+            _ => Value::Null,
+        };
+        storage::save(
+            path,
+            &json!({"schema": SCHEMA, "root": self.root, "selected": self.selected,
+                "active": active, "profiles": profiles}),
+        )
+    }
+    /// Applies one edit to the current file content, so other windows keep their changes.
+    fn update(
+        data: &Path,
+        root: &Path,
+        edit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<Self> {
+        let path = file(data, root);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let lock = fs::File::create(data.join("profiles.lock"))?;
+        let start = Instant::now();
+        while let Err(e) = lock.try_lock() {
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "Profile werden gerade in einem anderen Fenster gespeichert ({e})"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut b = Self::open(data, root)?;
+        let before: Vec<_> = b.damaged.keys().cloned().collect();
+        edit(&mut b)?;
+        if before.iter().any(|name| !b.damaged.contains_key(name)) {
+            storage::keep_copy(&path, &aside(&path))?;
+        }
+        b.store(&path)?;
+        Ok(b)
+    }
+    /// `known` is the version this window loaded. A different one on disk is not overwritten.
+    pub fn save(
+        data: &Path,
+        root: &Path,
+        name: &str,
+        profile: &Profile,
+        known: Option<&Profile>,
+    ) -> Result<Self> {
+        ensure!(!name.trim().is_empty(), "Profilname fehlt");
+        profile.plan()?;
+        Self::update(data, root, |b| {
+            if let Some(current) = b.profiles.get(name) {
+                ensure!(
+                    Some(current) == known || current == profile,
+                    "„{name}“ wurde in einem anderen Fenster geändert. Zum Überschreiben noch einmal speichern."
+                );
+            }
+            b.damaged.remove(name);
+            b.profiles.insert(name.into(), profile.clone());
+            Ok(())
+        })
+    }
+    pub fn set_active(data: &Path, root: &Path, name: &str, profile: &Profile) -> Result<Self> {
+        Self::update(data, root, |b| {
+            b.selected = name.into();
+            b.active = Some(profile.clone());
+            b.active_damaged = None;
+            Ok(())
+        })
+    }
+    pub fn remove_damaged(data: &Path, root: &Path, name: &str) -> Result<Self> {
+        Self::update(data, root, |b| {
+            b.damaged.remove(name);
+            Ok(())
+        })
+    }
+}
+fn aside(path: &Path) -> PathBuf {
+    let time = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%f");
+    path.with_extension(format!("{time}.bad"))
+}
+/// Moves an unusable profile file out of the way without deleting it.
+pub fn set_aside(data: &Path, root: &Path) -> Result<PathBuf> {
+    let path = file(data, root);
+    let target = aside(&path);
+    fs::rename(&path, &target)?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn setup(content: Value) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("game");
+        let path = file(t.path(), &root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut content = content;
+        content["root"] = json!(root);
+        fs::write(&path, content.to_string()).unwrap();
+        (t, root, path)
+    }
+    #[test]
+    fn migrates_alpha1_once_and_keeps_the_original() {
+        let (t, root, path) = setup(json!({"selected":"A","profiles":{"A":{"sr":2,"fg":4}}}));
+        let original = fs::read(&path).unwrap();
+        let b = Book::open(t.path(), &root).unwrap();
+        assert_eq!(b.active.as_ref().unwrap().sr, 2);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let p = b.profiles["A"].clone();
+        Book::save(t.path(), &root, "B", &p, None).unwrap();
+        let backup = path.with_extension("alpha1.json");
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        let v: Value = storage::load(&path).unwrap();
+        assert_eq!(v["schema"], 2);
+        assert_eq!(v["profiles"]["A"]["fg"], "nv_vfg_vk");
+        assert_eq!(v["active"]["sr"], "K");
+        Book::save(t.path(), &root, "C", &p, None).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        assert_eq!(Book::open(t.path(), &root).unwrap().profiles.len(), 3);
+    }
+    #[test]
+    fn damaged_entry_disables_only_itself() {
+        let bad = json!({"schema":2,"sr":"Q9","dlls":{"/x":"1"}});
+        let (t, root, path) = setup(json!({"schema":2,"selected":"Good",
+            "active":{"schema":2,"fps":60},
+            "profiles":{"Good":{"schema":2,"fps":60},"Bad":bad}}));
+        let b = Book::open(t.path(), &root).unwrap();
+        assert_eq!(b.profiles.len(), 1);
+        assert!(b.damaged["Bad"].needs_files());
+        assert_eq!(b.active.unwrap().fps, 60);
+        Book::save(t.path(), &root, "New", &Profile::default(), None).unwrap();
+        let v: Value = storage::load(&path).unwrap();
+        assert_eq!(v["profiles"]["Bad"], bad);
+        let before = fs::read(&path).unwrap();
+        Book::remove_damaged(t.path(), &root, "Bad").unwrap();
+        assert!(Book::open(t.path(), &root).unwrap().damaged.is_empty());
+        let kept = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "bad"))
+            .unwrap();
+        assert_eq!(fs::read(kept).unwrap(), before);
+    }
+    #[test]
+    fn unreadable_file_is_kept() {
+        let (t, root, path) = setup(json!({}));
+        fs::write(&path, b"{ broken").unwrap();
+        assert!(Book::open(t.path(), &root).is_err());
+        assert!(Book::save(t.path(), &root, "A", &Profile::default(), None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{ broken");
+        let kept = set_aside(t.path(), &root).unwrap();
+        assert_eq!(fs::read(kept).unwrap(), b"{ broken");
+        Book::save(t.path(), &root, "A", &Profile::default(), None).unwrap();
+        let newer = json!({"schema":9,"root":root,"profiles":{}}).to_string();
+        fs::write(&path, &newer).unwrap();
+        assert!(Book::save(t.path(), &root, "A", &Profile::default(), None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), newer.as_bytes());
+    }
+    #[test]
+    fn windows_do_not_drop_each_others_profiles() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("game");
+        let fps = |fps| Profile {
+            fps,
+            ..Default::default()
+        };
+        let (first, second) = (
+            Book::open(t.path(), &root).unwrap(),
+            Book::open(t.path(), &root).unwrap(),
+        );
+        Book::save(t.path(), &root, "One", &fps(30), first.profiles.get("One")).unwrap();
+        let b = Book::save(t.path(), &root, "Two", &fps(60), second.profiles.get("Two")).unwrap();
+        assert!(b.profiles.contains_key("One") && b.profiles.contains_key("Two"));
+        // The second window never saw "One" and must not replace it blindly.
+        assert!(Book::save(t.path(), &root, "One", &fps(90), second.profiles.get("One")).is_err());
+        assert_eq!(
+            Book::open(t.path(), &root).unwrap().profiles["One"],
+            fps(30)
+        );
+        assert!(b.selected.is_empty() && b.active.is_none());
+    }
+    #[test]
+    fn broken_global_default_does_not_block_new_games() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("global.json"), r#"{"schema":2,"fg":"?"}"#).unwrap();
+        let b = Book::open(t.path(), &t.path().join("g")).unwrap();
+        assert_eq!(b.profiles["Standard"], Profile::default());
+        assert!(!b.notice.is_empty());
+    }
+}

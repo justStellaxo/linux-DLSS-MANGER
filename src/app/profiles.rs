@@ -1,5 +1,8 @@
 use super::*;
-use crate::profile::{self, Book, Profile};
+use crate::{
+    book::{self, Book},
+    profile::{self, Profile},
+};
 use std::process::Command;
 
 #[derive(Default)]
@@ -8,32 +11,48 @@ pub(super) struct Editor {
     pub draft: Profile,
     pub name: String,
     pub ack: bool,
-    broken: bool,
+    broken: Option<String>,
 }
 impl Editor {
     pub fn load(&mut self, root: &std::path::Path, game: &Game) -> anyhow::Result<()> {
-        *self = Self {
-            broken: true,
-            ..Default::default()
+        *self = Self::default();
+        let book = match Book::open(root, &game.root) {
+            Ok(b) => b,
+            Err(e) => {
+                self.broken = Some(format!("{e:#}"));
+                return Err(e);
+            }
         };
-        self.book = Book::open(root, &game.root)?;
-        self.name = self.book.selected.clone();
-        self.draft = self.book.profiles[&self.name].clone();
-        self.broken = false;
-        Ok(())
-    }
-    fn save(&mut self, data: &std::path::Path) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.broken && !self.name.trim().is_empty(),
-            "Profilname oder Speicher ungültig"
-        );
-        self.draft.plan()?;
-        let mut book = self.book.clone();
-        book.selected = self.name.clone();
-        book.profiles.insert(self.name.clone(), self.draft.clone());
-        storage::save(&profile::file(data, &book.root), &book)?;
+        let first = book.profiles.first_key_value();
+        if let Some((name, p)) = book.profiles.get_key_value(&book.selected).or(first) {
+            self.name = name.clone();
+            self.draft = p.clone();
+        }
         self.book = book;
         Ok(())
+    }
+    /// Reads the file again without touching the draft.
+    pub fn reload(&mut self, root: &std::path::Path) {
+        if self.broken.is_none()
+            && let Ok(book) = Book::open(root, &self.book.root)
+        {
+            self.book = book
+        }
+    }
+    fn save(&mut self, data: &std::path::Path) -> anyhow::Result<()> {
+        let name = self.name.trim();
+        let known = self.book.profiles.get(name);
+        match Book::save(data, &self.book.root, name, &self.draft, known) {
+            Ok(book) => {
+                self.name = name.to_owned();
+                self.book = book;
+                Ok(())
+            }
+            Err(e) => {
+                self.reload(data);
+                Err(e)
+            }
+        }
     }
 }
 fn choice(ui: &mut Ui, title: &str, idx: &mut usize, options: &[&str]) {
@@ -161,7 +180,7 @@ impl Manager {
             return;
         };
         let editor = &mut self.editor;
-        if editor.broken {
+        if editor.broken.is_some() {
             ui.colored_label(
                 Color32::LIGHT_RED,
                 "Gespeicherte Profile konnten nicht gelesen werden. Keine Änderungen möglich.",
@@ -213,7 +232,15 @@ impl Manager {
                 .add_enabled(can_save, egui::Button::new("Speichern und aktivieren"))
                 .clicked()
             {
-                self.message = match editor.save(&self.root) {
+                self.message = match editor.save(&self.root).and_then(|_| {
+                    editor.book = Book::set_active(
+                        &self.root,
+                        &editor.book.root,
+                        &editor.name,
+                        &editor.draft,
+                    )?;
+                    Ok(())
+                }) {
                     Ok(_) => "Profil gespeichert".into(),
                     Err(e) => e.to_string(),
                 }
@@ -345,7 +372,7 @@ impl Manager {
             }
             if editor.book.selected != editor.name
                 || editor.book.profiles.get(&editor.name) != Some(p)
-                || !profile::file(&self.root, &g.root).exists()
+                || !book::file(&self.root, &g.root).exists()
             {
                 ui.label("Für den Profilstarter zuerst speichern.");
                 return;

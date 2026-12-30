@@ -1,6 +1,7 @@
-use crate::{catalog, library, storage};
+use crate::{book::Book, catalog, library, storage};
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -52,8 +53,82 @@ pub const RR: [&str; 5] = ["–", "D", "E", "F", "Latest"];
 pub const FM: [&str; 5] = ["–", "A", "B", "C", "Latest"];
 pub const PROXY: [&str; 3] = ["dxgi", "version", "winmm"];
 
+pub const SCHEMA: u64 = 2;
+type Names = [(&'static str, &'static [&'static str]); 9];
+/// Stored names in the order of the lists above. Reordering is safe, renaming breaks saved profiles.
+const NAMES: Names = [
+    ("sr", &["default", "J", "K", "L", "M", "latest"]),
+    ("rr", &["default", "D", "E", "F", "latest"]),
+    ("mode", MODE_NAMES),
+    ("rr_mode", MODE_NAMES),
+    (
+        "fg",
+        &[
+            "default",
+            "off",
+            "dlss_fg",
+            "smooth_motion",
+            "nv_vfg_vk",
+            "lsfg_vk",
+            "optiscaler",
+            "dlss_unlocked",
+            "dlssg_open",
+            "smooth_motion_sm86",
+        ],
+    ),
+    ("model", &["default", "A", "B", "C", "latest"]),
+    ("hdr", &["default", "native", "truehdr", "off"]),
+    ("runtime", &["local", "proton_upgrade", "ngx_updater"]),
+    ("proxy", &["dxgi", "version", "winmm"]),
+];
+const MODE_NAMES: &[&str] = &[
+    "performance",
+    "balanced",
+    "quality",
+    "default",
+    "dlaa",
+    "ultra_performance",
+    "custom",
+];
+/// List positions as 1.0.0-alpha.1 stored them. Frozen, used for migration only.
+const ALPHA1: Names = [
+    ("sr", &["default", "J", "K", "L", "M", "latest"]),
+    ("rr", &["default", "D", "E", "F", "latest"]),
+    ("mode", ALPHA1_MODES),
+    ("rr_mode", ALPHA1_MODES),
+    (
+        "fg",
+        &[
+            "default",
+            "off",
+            "dlss_fg",
+            "smooth_motion",
+            "nv_vfg_vk",
+            "lsfg_vk",
+            "optiscaler",
+            "dlss_unlocked",
+            "dlssg_open",
+            "smooth_motion_sm86",
+        ],
+    ),
+    ("model", &["default", "A", "B", "C", "latest"]),
+    ("hdr", &["default", "native", "truehdr", "off"]),
+    ("runtime", &["local", "proton_upgrade", "ngx_updater"]),
+    ("proxy", &["dxgi", "version", "winmm"]),
+];
+const ALPHA1_MODES: &[&str] = &[
+    "performance",
+    "balanced",
+    "quality",
+    "default",
+    "dlaa",
+    "ultra_performance",
+    "custom",
+];
+
+// `remote` keeps the derived field mapping available to the hand-written impls below.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, remote = "Self")]
 pub struct Profile {
     pub sr: usize,
     pub rr: usize,
@@ -128,48 +203,73 @@ impl Default for Profile {
         }
     }
 }
-#[derive(Default, Serialize, Deserialize, Clone)]
-pub struct Book {
-    pub root: PathBuf,
-    pub selected: String,
-    pub profiles: BTreeMap<String, Profile>,
+impl Serialize for Profile {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error;
+        let mut v =
+            Profile::serialize(self, serde_json::value::Serializer).map_err(S::Error::custom)?;
+        for (field, names) in NAMES {
+            let name = v[field]
+                .as_u64()
+                .and_then(|i| names.get(i as usize))
+                .ok_or_else(|| S::Error::custom("Unbekannte Profiloption"))?;
+            v[field] = (*name).into();
+        }
+        v["schema"] = SCHEMA.into();
+        v.serialize(out)
+    }
+}
+impl<'de> Deserialize<'de> for Profile {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let v = Map::deserialize(input)?;
+        Self::from_map(v).map_err(serde::de::Error::custom)
+    }
+}
+impl Profile {
+    fn from_map(mut v: Map<String, Value>) -> Result<Self> {
+        let schema = match v.remove("schema") {
+            None => 1,
+            Some(n) => n.as_u64().context("Formatangabe ungültig")?,
+        };
+        ensure!(
+            (1..=SCHEMA).contains(&schema),
+            "Mit einer neueren Version des DLSS Managers gespeichert"
+        );
+        for (n, (field, names)) in NAMES.iter().enumerate() {
+            let Some(raw) = v.get_mut(*field) else {
+                continue;
+            };
+            let name = if schema == 1 {
+                raw.as_u64()
+                    .and_then(|i| ALPHA1[n].1.get(i as usize).copied())
+            } else {
+                raw.as_str()
+            };
+            let index = name
+                .and_then(|name| names.iter().position(|k| *k == name))
+                .with_context(|| format!("Unbekannter Wert {raw} für „{field}“"))?;
+            *raw = index.into();
+        }
+        let known = Profile::serialize(&Self::default(), serde_json::value::Serializer)?;
+        if let Some(field) = v.keys().find(|k| known.get(k.as_str()).is_none()) {
+            bail!("Unbekannte Einstellung „{field}“, vermutlich aus einer neueren Version")
+        }
+        Ok(Profile::deserialize(Value::Object(v))?)
+    }
+    /// Pinned files. Everything else is meant to be the game's own version.
+    pub fn pins(&self) -> impl Iterator<Item = (&PathBuf, &String)> {
+        self.dlls.iter().filter(|(_, sha)| !sha.is_empty())
+    }
+    pub fn proxy_mod(&self) -> bool {
+        matches!(self.fg, 6 | 7)
+    }
+    /// Swapped files or injected components that anti-cheat software may object to.
+    pub fn mods(&self) -> bool {
+        self.pins().next().is_some() || self.fg >= 4 || self.hdr == 2
+    }
 }
 pub fn id(root: &Path) -> String {
     catalog::hash(root.as_os_str().as_encoded_bytes())
-}
-pub fn file(data: &Path, root: &Path) -> PathBuf {
-    data.join("profiles").join(format!("{}.json", id(root)))
-}
-impl Book {
-    pub fn open(data: &Path, root: &Path) -> Result<Self> {
-        let p = file(data, root);
-        if p.exists() {
-            let b: Self = storage::load(&p)?;
-            ensure!(
-                b.root == root && b.profiles.contains_key(&b.selected),
-                "Fehlerhafte Profilzuordnung"
-            );
-            for profile in b.profiles.values() {
-                profile.validate()?;
-            }
-            return Ok(b);
-        }
-        let mut b = Self {
-            root: root.to_owned(),
-            selected: "Standard".into(),
-            ..Default::default()
-        };
-        let global = data.join("global.json");
-        let mut profile: Profile = if global.exists() {
-            storage::load(&global)?
-        } else {
-            Profile::default()
-        };
-        profile.validate()?;
-        profile.dlls.clear();
-        b.profiles.insert(b.selected.clone(), profile);
-        Ok(b)
-    }
 }
 pub type Env = BTreeMap<String, String>;
 #[derive(Default, Debug)]
@@ -464,8 +564,8 @@ impl Profile {
         Ok(Plan { env, wrappers })
     }
     pub fn import(path: &Path) -> Result<Self> {
-        let v: serde_json::Value = storage::load(path)?;
-        if v.get("mode").is_some() {
+        let v: Value = storage::load(path)?;
+        if v.get("schema").or(v.get("mode")).is_some() {
             let mut p: Self = serde_json::from_value(v)?;
             p.validate()?;
             p.dlls.clear();
@@ -510,15 +610,12 @@ pub fn launch(data: &Path, key: &str, args: Vec<std::ffi::OsString>) -> Result<(
         key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
         "Profilkennung fehlt"
     );
-    let book: Book = storage::load(&data.join("profiles").join(format!("{key}.json")))?;
+    let book = Book::read(&data.join("profiles").join(format!("{key}.json")))?;
     ensure!(
         key == id(&book.root) && book.root.canonicalize()? == book.root,
         "Installation verschoben"
     );
-    let p = book
-        .profiles
-        .get(&book.selected)
-        .context("Kein aktives Profil")?;
+    let p = book.active.as_ref().context("Kein aktives Profil")?;
     ensure!(
         !crate::swap::snapshots(data)
             .iter()
@@ -549,6 +646,58 @@ mod tests {
     #[test]
     fn defaults_do_not_override() {
         assert_eq!(Profile::default().plan().unwrap().preview(), "%command%")
+    }
+    #[test]
+    fn stored_names_cover_every_option() {
+        let lengths = [
+            SR.len(),
+            RR.len(),
+            MODES.len(),
+            MODES.len(),
+            FG.len(),
+            FM.len(),
+            HDR.len(),
+            RUNTIME.len(),
+            PROXY.len(),
+        ];
+        for ((field, names), len) in NAMES.iter().zip(lengths) {
+            let unique: std::collections::BTreeSet<_> = names.iter().collect();
+            assert_eq!((names.len(), unique.len()), (len, len), "{field}");
+            let old = ALPHA1.iter().find(|o| o.0 == *field).unwrap();
+            assert!(old.1.iter().all(|n| names.contains(n)), "{field}");
+        }
+    }
+    #[test]
+    fn stores_names_and_reads_alpha1_positions() {
+        let p = Profile {
+            sr: 2,
+            fg: 9,
+            hdr: 3,
+            mode: 1,
+            proxy: 2,
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["schema"], 2);
+        assert_eq!(v["sr"], "K");
+        assert_eq!(v["fg"], "smooth_motion_sm86");
+        assert_eq!(v["rr_mode"], "default");
+        assert_eq!(serde_json::from_value::<Profile>(v).unwrap(), p);
+        let old = serde_json::json!({"sr":2,"fg":9,"hdr":3,"mode":1,"proxy":2});
+        assert_eq!(serde_json::from_value::<Profile>(old).unwrap(), p);
+    }
+    #[test]
+    fn unknown_values_are_refused_instead_of_replaced() {
+        for v in [
+            serde_json::json!({"schema":2,"sr":"Z"}),
+            serde_json::json!({"schema":2,"sr":2}),
+            serde_json::json!({"schema":2,"vfg_quality":"high"}),
+            serde_json::json!({"schema":3}),
+            serde_json::json!({"fg":10}),
+            serde_json::json!({"fg":"dlss_fg"}),
+        ] {
+            assert!(serde_json::from_value::<Profile>(v.clone()).is_err(), "{v}");
+        }
     }
     #[test]
     fn mfg_and_scaling() {

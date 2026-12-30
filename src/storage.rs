@@ -26,6 +26,17 @@ pub fn load<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T>
     let file = std::fs::File::open(path)?;
     Ok(serde_json::from_reader(file)?)
 }
+/// Copies `path` to `target` unless an earlier copy is already there.
+pub fn keep_copy(path: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    let parent = target.parent().context("Kein Zielverzeichnis")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut std::fs::File::open(path)?, &mut tmp)?;
+    tmp.as_file().sync_all()?;
+    match tmp.persist_noclobber(target) {
+        Err(e) if e.error.kind() != std::io::ErrorKind::AlreadyExists => Err(e.error.into()),
+        _ => Ok(()),
+    }
+}
 #[test]
 fn roundtrip_and_replace() {
     let tmp = tempfile::tempdir().unwrap();

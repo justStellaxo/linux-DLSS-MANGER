@@ -278,7 +278,12 @@ impl Manager {
         }
         let active = &editor.book.selected;
         if editor.book.active.is_some() {
-            ui.colored_label(GREEN, format!("Aktiv · {active}"));
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(GREEN, format!("Aktiv · {active}"));
+                if *active == editor.name && editor.book.active.as_ref() != Some(&editor.draft) {
+                    ui.colored_label(Color32::YELLOW, "Änderungen noch nicht aktiviert");
+                }
+            });
         } else if editor.book.active_damaged.is_some() {
             ui.colored_label(
                 Color32::LIGHT_RED,
@@ -391,7 +396,6 @@ impl Manager {
         {
             request = Some(Request::Catalog)
         }
-        options(ui, &mut editor.draft);
         let p = &editor.draft;
         let Some(inv) = &self.inventory else {
             ui.spinner();
@@ -435,7 +439,8 @@ impl Manager {
                 start_report(ui, r);
             });
         }
-        if let Ok(plan) = p.plan() {
+        options(ui, &mut editor.draft);
+        if let Ok(plan) = editor.draft.plan() {
             card(ui, |ui| {
                 if let Err(e) = start_card(ui, g, &plan.preview(), current) {
                     self.message = format!("{e:#}")

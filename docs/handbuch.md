@@ -20,24 +20,57 @@ Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstel
 1. **Spiele** öffnen und das Spiel auswählen. Steam wird über die Bibliotheken und App-Manifeste gelesen. Dazu kommen Spiele, die in Steam von Hand hinzugefügt wurden. Proton, Steam Linux Runtime und andere Werkzeuge erscheinen nicht in der Liste. Für Heroic, Faugus, Bottles, Lutris und lokale Desktop-Einträge liest die App unterstützte JSON-, YAML- oder Desktop-Dateien. Befehle daraus führt sie nie aus. Fehlt ein Titel, über **Ordner** das vollständige Spielverzeichnis hinzufügen. Nennt ein Launcher nur das Programm, zum Beispiel in `bin/x64`, sucht die App den Spielordner darüber. Lässt er sich nicht sicher bestimmen, durchsucht sie auch die umgebenden Ordner, aber nie über den Bibliotheksordner, das Benutzerverzeichnis, das Laufwerk oder `Program Files` hinaus.
 2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
 3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Der Download endet erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und DLLs werden ebenfalls akzeptiert. Nur Dateien aus vertrauenswürdiger Quelle verwenden. Der Manager prüft PE-Architektur, Exportnamen, Produktversion und SHA-256. Er verifiziert keine Authenticode-Signaturen.
-4. Eine Datei pro vorhandenem Ziel auswählen. Auch die installierte Version lässt sich für ein Profil fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Native Linux-Bibliotheken mit der Endung `.so` werden im Inventar aufgeführt und bleiben unverändert.
-5. Spiel beenden, Offline-Titel und Quelle prüfen, dann **Dateien sichern und wechseln**. Der Manager schreibt zunächst Sicherungen, nimmt bisher unbekannte Originale in den lokalen Katalog auf und prüft bei jedem Schritt den Dateistand. Der Wechsel wird pro Datei atomar durchgeführt. Für die Gruppe gibt es ein Wiederherstellungsjournal.
-6. **Profile** öffnen. Erst eine Vorlage wählen, danach die zugehörigen DLLs im Katalog festlegen. Unter einem eigenen Namen speichern. Der Entwurf im Fenster ist erst nach **Speichern und aktivieren** für den Starter wirksam. Bei einem Wechsel des Spiels werden ungespeicherte Eingaben verworfen.
+4. Für jede gefundene Datei festlegen, welche Version das Profil verwendet. **Original des Spiels** steht für die Datei, die das Spiel selbst mitbringt. Auch die installierte Version lässt sich fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Im Katalog wird nur ausgewählt, getauscht wird noch nichts. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Native Linux-Bibliotheken mit der Endung `.so` werden im Inventar aufgeführt und bleiben unverändert.
+5. **Profile** öffnen. Eine Vorlage oder ein vorhandenes Profil als Ausgangspunkt wählen, Einstellungen anpassen und einen Namen vergeben. Eine Vorlage setzt die DLL-Auswahl auf **Original des Spiels** zurück, deshalb zuerst die Vorlage und danach die Versionen im Katalog wählen. **Speichern** merkt sich das Profil. Spieldateien und aktives Profil bleiben dabei, wie sie sind.
+6. Spiel beenden und **Aktivieren** wählen. Die App zeigt vorher, welche Dateien sie tauscht und was dem Start im Weg steht. Bei Dateiwechseln und externen Komponenten ist eine Bestätigung nötig. Danach ist das Profil samt passenden DLLs wirksam. Bei einem Wechsel des Spiels werden ungespeicherte Eingaben verworfen.
+
+## Profile aktivieren
+
+Beim Aktivieren schreibt der Manager zuerst ein Protokoll und Sicherungen, tauscht dann jede Datei einzeln und prüft jeden Schritt. Bisher unbekannte Originale kommen in den lokalen Katalog. Erst wenn alle Dateien passen, gilt das Profil als aktiv. Scheitert ein Schritt, nimmt die App den Wechsel zurück und das bisherige Profil bleibt aktiv.
+
+Dateien ohne festgelegte Version gehen auf das Original des Spiels zurück. Ein Profil ohne DLL-Auswahl stellt also alle vom Manager getauschten Dateien wieder her. Nach einem Spielupdate gilt die neue Datei als Original. Von Hand oder durch andere Programme getauschte Dateien kennt der Manager nicht und behandelt sie ebenfalls als Original.
+
+Die Aktivierung ist gesperrt bei laufendem Spiel, falls Dateien zu tauschen sind, bei einem unterbrochenen früheren Wechsel, bei fehlenden Versionen im Katalog, bei zu wenig freiem Speicher und bei Schutzmerkmalen. Die Rückkehr zu den Originalen bleibt auch bei Schutzmerkmalen möglich. Fehlende Programme wie MangoHud oder Gamescope nennt die App als Hinweis, das Spiel startet dann ohne sie.
+
+Während des Wechsels bleibt das Fenster offen. Wird es geschlossen, wartet es auf das Ende des Vorgangs. Jeder Wechsel legt eine eigene Sicherung an, der Datenordner wächst dadurch mit.
 
 ## Spielstart
 
 Während eines laufenden Offline-Spiels kann **Spiele → Geladene Bibliotheken prüfen** die sichtbaren Dateizuordnungen unter `/proc` lesen. Es werden nur Prozesse des eigenen Benutzers mit einer eingebundenen Datei im gewählten Spielordner berücksichtigt. Die Anzeige nennt Bibliotheken und die Produktversion, solange auf der Festplatte noch dieselbe Datei liegt. Wurde sie seit dem Spielstart ersetzt, steht dort, dass die Version unbekannt ist. Ein Neustart des Spiels lädt die neue Datei. Ein eingebundenes Modul garantiert keine aktiven Effekte. Bei Containern oder eingeschränkten Rechten kann die Zuordnung fehlen.
 
-Für Steam nach dem Speichern **Profilstarter kopieren** verwenden. Bei Steam unter *Eigenschaften → Allgemein → Startoptionen* eintragen. Bisherige Optionen vor dem Ersetzen sichern. Den Installationsort des Programms stabil halten. Der Starter prüft das aktive Profil und festgelegte Dateihashes. Nach einem Spielupdate oder bei ausstehenden Dateiwechseln zuerst den Katalog oder die Sicherungen prüfen. Er schreibt beim Spielstart keine DLLs.
+Für Steam nach dem Aktivieren **Profilstarter kopieren** verwenden. Bei Steam unter *Eigenschaften → Allgemein → Startoptionen* eintragen. Bisherige Optionen vor dem Ersetzen sichern. Den Installationsort des Programms stabil halten. Der Starter prüft das aktive Profil und festgelegte Dateihashes. Er schreibt beim Spielstart keine DLLs. Vorhandene Einträge in `WINEDLLOVERRIDES`, etwa von anderen Mods, bleiben erhalten. Nur für dieselbe DLL gilt die Angabe des Profils.
 
-**Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Bei Steam als Flatpak muss die ausführbare Datei in der Sandbox sichtbar und lauffähig sein. Die statische Vorschau ist dort oft einfacher.
+### Wann das Spiel startet und wann nicht
+
+Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-send` oder `gdbus` vorhanden ist. Das letzte Ergebnis mit Uhrzeit steht unter **Profile**, Probleme zusätzlich in der **Übersicht**. Mods sind hier festgelegte DLL-Versionen, OptiScaler, DLSS Unlocked, dlssg-open, SM86, nv-vfg-vk, lsfg-vk und TrueHDR.
+
+| Lage beim Start | Ergebnis |
+|---|---|
+| Alles passt | Start mit Profil |
+| Gamescope, GameMode oder MangoHud fehlt | Start ohne dieses Programm, übriges Profil gilt |
+| Kein Profil aktiv oder keine Profildatei vorhanden | Start ohne Profil |
+| Aktives Profil nicht lesbar oder ungültig, keine festgelegten DLLs oder Mods erkennbar | Start ohne Profil |
+| Aktives Profil nicht lesbar oder ungültig, mit festgelegten DLLs oder Proxy-Mod | angehalten |
+| Profildatei beschädigt oder aus einer neueren Version | angehalten, festgelegte Dateien sind nicht prüfbar |
+| Spielordner verschoben oder nicht vollständig prüfbar, Profil ohne festgelegte DLLs und ohne Proxy-Mod | Start ohne Profil |
+| Spielordner verschoben oder nicht vollständig prüfbar, Profil mit festgelegten DLLs oder Proxy-Mod | angehalten |
+| Anti-Cheat gefunden, Profil ohne Mods und keine getauschten Dateien | Start ohne Profil |
+| Anti-Cheat gefunden, Profil mit Mods oder getauschte Dateien im Spiel | angehalten |
+| Festgelegte DLL fehlt oder hat eine andere Version, etwa nach einem Spielupdate | angehalten, Profil neu aktivieren |
+| DLL-Wechsel läuft gerade | wartet bis zu drei Sekunden, dann angehalten |
+| Früherer DLL-Wechsel unterbrochen | angehalten, unter **Sicherungen** abschließen |
+| Startoption unvollständig oder Spielprogramm nicht gefunden | angehalten |
+
+**Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Bei Steam als Flatpak liegt der Datenordner an anderer Stelle, der Starter findet dort keine Profile und meldet das. Außerdem muss die ausführbare Datei in der Sandbox sichtbar und lauffähig sein. Die statische Vorschau ist dort oft einfacher.
 
 Andere Launcher benötigen die Werte in der eigenen Umgebung. Der Direktstart eines ausgewählten Programms verwendet für Windows-EXE-Dateien `umu-run`, sofern im Suchpfad vorhanden. Launcher-spezifische Anmeldungen, Argumente und Stores sind über den eigentlichen Launcher zu starten. Eigene Shellbefehle übernimmt die App beim Import alter JSON-Profile nicht.
 
 ## Profilregeln
 
 - Jede Installation hat eigene benannte Profile. Die globale Vorgabe gilt für neue Installationen ohne gespeicherte Profile. Lokale Dateipfade bleiben auf das Spiel beschränkt.
-- Spielstandard lässt die momentan im Ordner liegenden Dateien in Ruhe. Zum Zurücksetzen gewechselter DLLs die Sicherungen verwenden. Eine Profilvorlage allein stellt keine Originale wieder her.
+- Dateien ohne festgelegte Version stehen auf **Original des Spiels**. Beim Aktivieren holt der Manager diese Originale zurück, falls er sie vorher getauscht hat.
+- Profile speichern ihre Einstellungen mit Namen und einer Formatnummer. Profile aus 1.0.0-alpha.1 werden beim ersten Speichern umgestellt, die alte Datei bleibt mit der Endung `.alpha1.json` erhalten. Unbekannte Angaben, etwa aus einer neueren Version, schalten nur das betroffene Profil ab. Sein Inhalt bleibt in der Datei stehen.
+- Mehrere Fenster überschreiben sich nicht gegenseitig. Wurde dasselbe Profil inzwischen woanders geändert, fragt die App durch eine Meldung nach und speichert erst beim zweiten Versuch.
 - Für lokale DLL-Pins die Quelle **Lokale Spieldateien** wählen. GE/CachyOS-Upgrade und NGX-Updater sind alternative Quellen. Die verfügbaren Optionen hängen von der installierten Proton-Version ab.
 - Modus, SR- und RR-Modell sind getrennt. Auf RTX 20 und 30 mit K beginnen. Für die Wirksamkeitskontrolle den DLSS-Indikator im Spiel prüfen. Ein gesetzter Wert in der Startvorschau dokumentiert die Anforderung.
 - Nur einen Erzeuger für Zwischenbilder verwenden. Bei externen Verfahren das integrierte FG deaktivieren. DLSS FG benötigt passende Spielunterstützung, Smooth Motion oder VFG arbeiten auf dem fertigen Bild. DLSS Unlocked, OptiScaler, dlssg-open, SM86 und lsfg-vk erfordern eine passende externe Installation. Für Proxy-Mods den tatsächlich installierten Dateinamen wählen. Den internen Mod-Modus im zugehörigen Menü einstellen.
@@ -55,12 +88,19 @@ Unter **Messungen** Szene und Auflösung eintragen. Den Messpunkt nur dann als g
 
 Die FPS je Lauf ergeben sich aus der mittleren Frametime. Das 1%-Low verwendet die mittlere Dauer der langsamsten 1 % aller erfassten Frames. p99 benennt die 99. Perzentile der Framezeiten. Die Empfehlung setzt mindestens zwei stabile Gruppen mit je drei Läufen, einen bekannten Messpunkt, getrennte FPS-Bereiche und vergleichbare 1%-Lows voraus. Geänderte erkannte Treiber, Spielbuilds und Runner werden getrennt ausgewertet. Fehlende Versionsinformationen bei manuellen Installationen im Szenarionamen ergänzen.
 
-**Als Entwurf laden** holt die gemessene Variante zurück. Die vorgemerkten Dateien im Katalog prüfen und anwenden. Danach das Profil speichern. Der Tensorvergleich berechnet die relative Änderung zweier extern gemessener Durchsätze. Die App misst keine Eingabelatenz und startet keinen CUDA-Benchmark.
+**Als Entwurf laden** holt die gemessene Variante zurück. Die vorgemerkten Dateien im Katalog prüfen. Danach das Profil aktivieren. Der Tensorvergleich berechnet die relative Änderung zweier extern gemessener Durchsätze. Die App misst keine Eingabelatenz und startet keinen CUDA-Benchmark.
 
 ## Sicherungen und Daten
 
-Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerliste, Profile, Messdaten und Sicherungen. Diese Daten gehören zum Benutzer. Sicherungen können proprietäre Originaldateien enthalten. Nicht weitergeben oder ins Repository einchecken.
+Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerliste, Profile, Messdaten, Sicherungen und der letzte Startbericht je Spiel. Diese Daten gehören zum Benutzer. Sicherungen können proprietäre Originaldateien enthalten. Nicht weitergeben oder ins Repository einchecken.
 
-Nach einem Abbruch **Sicherungen** öffnen und die jüngste offene Gruppe prüfen. Bei mehreren Wechseln in umgekehrter Reihenfolge zurückgehen. Bei abweichendem Hash nach einem Spielupdate verweigert die App das Überschreiben. Dann den aktuellen Stand mit dem Launcher reparieren oder neu prüfen und die Profilbindung aktualisieren.
+Für die Rückkehr zum Original genügt es meist, ein Profil ohne DLL-Auswahl zu aktivieren. Einzelne Wechsel lassen sich unter **Sicherungen** zurücknehmen. Bei mehreren Wechseln derselben Datei zuerst die jüngste Sicherung wiederherstellen. Die App nennt sie, falls eine ältere gewählt wurde.
+
+Nach einem Abbruch **Sicherungen** öffnen. Ein unterbrochener Vorgang ist gelb markiert und hält den Spielstart an. Zwei Wege führen heraus:
+
+- **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien.
+- **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel deinstalliert wurde. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
+
+Steht ein Vorgang auf „Vorbereitung“, endete er vor dem ersten Wechsel. Die Spieldateien sind dann unverändert, es ist nichts zu tun.
 
 Vor einer Deinstallation zuerst die gewünschten Originale wiederherstellen und den Profilstarter aus den Steam-Optionen entfernen. Dann die Binärdatei `~/.local/bin/dlss-manager` entfernen, außerdem unter dem Benutzer-Datenverzeichnis den Menüeintrag `applications/dlss-manager.desktop`, das Symbol `icons/hicolor/scalable/apps/dlss-manager.svg` und den Ordner `doc/dlss-manager/` mit den Lizenztexten. Die Sicherungen gesondert aufbewahren.

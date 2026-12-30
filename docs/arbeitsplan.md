@@ -23,11 +23,17 @@ Start am 30. Dezember 2026. Verantwortlich für Implementierung, Dokumentation u
 
 ## Reihenfolge der offenen Arbeiten
 
-Stand 30. Dezember 2026. Die Pakete B bis E sind in der Grundfassung umgesetzt. Bis zur Freigabe folgen in dieser Reihenfolge:
+Stand 30. Dezember 2026. Die Pakete A bis E sind umgesetzt, F ist bis auf den Hardwaretest fertig. Bis zur Freigabe folgen in dieser Reihenfolge:
 
-1. Signaturprüfung und weitere Komponenten im Katalog. Nachweis zum letzten Spielstart mit Starter und Spielseite verbinden.
-2. Profile und Sicherungen verwalten und aufräumen, Bedienung für Einsteiger, Flatpak-Datenordner.
-3. Fenstertest aller Seiten, neues Paket und Anleitung für den Hardwaretest.
-4. Hardwaretest nach der [Abnahmematrix](abnahme.md), Korrekturen, Version 1.
+1. Hardwaretest mit der [Testanleitung](testanleitung.md) auf einem Rechner mit RTX-Karte.
+2. Weitere Fälle der [Abnahmematrix](abnahme.md), soweit Hardware vorhanden ist. Fehlende bleiben als ungeprüft gekennzeichnet.
+3. Korrekturen aus beiden Tests, erneute Prüfung, Version 1.
 
-Erledigt am 30. Dezember 2026: Seite „Unlocks“ mit gemeinsamer Treiberdiagnose, Startoptionen je Proton-Version, Deinstallation.
+Erledigt am 30. Dezember 2026:
+
+- Signaturprüfung, Streamline und Bibliotheken für native Linux-Spiele im Katalog
+- „Letzter Lauf“ mit Starter und Spielseite verbunden
+- Profile verwalten, Sicherungen und Katalog aufräumen
+- Steam als Flatpak
+- Seite „Unlocks“ mit gemeinsamer Treiberdiagnose, Startoptionen je Proton-Version, Deinstallation
+- Fenstertest aller Seiten, Paket für ältere Systeme, Anleitung für den Hardwaretest

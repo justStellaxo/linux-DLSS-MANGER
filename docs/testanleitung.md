@@ -36,7 +36,7 @@ Das Spiel wie immer in Steam starten, im Grafikmenü DLSS einschalten, eine Szen
 
 **3. Andere DLSS-Version wählen**
 
-In DLSS Manager unter **Spiele** das Spiel anklicken. Unter **Profile** die Vorlage **Spielstandard** wählen. Unter **DLL-Katalog** auf **NVIDIA-Versionen abrufen** klicken, dann auf **SR laden**. Weiter unten steht bei `nvngx_dlss.dll` die installierte Version. Notiere sie. In der Auswahl darunter die geladene Version wählen, dann **Weiter zum Profil**.
+In DLSS Manager unter **Spiele** das Spiel anklicken. Unter **DLL-Katalog** auf **NVIDIA-Versionen abrufen** klicken, dann auf **SR laden**. Weiter unten steht bei `nvngx_dlss.dll` die installierte Version. Notiere sie. In der Auswahl darunter die geladene Version wählen, dann **Weiter zum Profil**.
 
 - **Du siehst:** bei der Datei „installiert … (Original)“ und in der Auswahl die neue Version.
 - **Sonst:** Fehlt das Spiel, seinen Ordner über **+  Spielordner** hinzufügen. Steht dort ein Anti-Cheat oder „Keine austauschbaren Dateien im Spiel gefunden.“, ein anderes Spiel nehmen. Ist die neueste Version schon installiert, links neben **SR laden** eine andere wählen.
@@ -77,7 +77,7 @@ Unter **Profile** den Haken bei **DLSS-Anzeige** entfernen, **Aktivieren** und d
 ~/.local/bin/dlss-manager-uninstall
 ```
 
-- **Du siehst:** kein Spiel mit Profilstarter, eine Rückfrage und nach `j` die Bestätigung. Das Spiel startet weiter. Profile und Sicherungen bleiben auf der Festplatte.
+- **Du siehst:** einen allgemeinen Hinweis zu Steam und eine Rückfrage. Nach `j` steht dort „DLSS Manager ist entfernt.“ Das Spiel startet weiter. Profile und Sicherungen bleiben auf der Festplatte.
 - **Sonst:** Den Text des Skripts notieren. Es nennt den Grund und entfernt dann nichts.
 
 ## Ergebnis

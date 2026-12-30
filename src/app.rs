@@ -692,6 +692,7 @@ mod window {
             profile: "Leise".into(),
             outcome: Outcome::Blocked,
             notes: vec!["Grund".into()],
+            indicator: false,
         };
         storage::save(&data.join("starts/1.json"), &start).unwrap();
         app.overview.outdated();

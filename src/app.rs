@@ -1,6 +1,7 @@
 mod evidence;
 mod folder;
 mod measure;
+mod overview;
 mod profiles;
 pub mod theme;
 mod unlocks;
@@ -44,6 +45,7 @@ const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
     measure: measure::Measure,
     editor: profiles::Editor,
+    overview: overview::Overview,
     versions: versions::Versions,
     unlocks: unlocks::Unlocks,
     /// Output of the last `doctor` call.
@@ -78,6 +80,7 @@ impl Manager {
         Self {
             measure: Default::default(),
             editor: Default::default(),
+            overview: Default::default(),
             versions: versions::Versions::new(&root),
             unlocks,
             doctor: None,
@@ -130,6 +133,7 @@ impl Manager {
                     }
                 }
                 Event::Operation(result) => {
+                    self.overview.outdated();
                     self.versions.done(&self.root);
                     self.editor.reload(&self.root);
                     if let Some(game) = self.game.clone() {
@@ -319,7 +323,8 @@ fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         .inner_margin(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            body(ui);
+            // Columns stretch their text to both edges.
+            ui.vertical(body);
         });
 }
 impl Manager {
@@ -378,129 +383,6 @@ impl Manager {
             self.page = 1;
             self.refresh(ui);
         }
-    }
-    fn overview(&mut self, ui: &mut Ui) {
-        ui.columns(3, |cols| {
-            let metrics = [
-                ("Installationen", self.games.len().to_string(), 1),
-                (
-                    "Grafikgeräte",
-                    self.system
-                        .as_ref()
-                        .and_then(|s| s.report.as_ref())
-                        .map_or("…".into(), |r| r.cards.len().to_string()),
-                    5,
-                ),
-                ("DLLs im Katalog", self.versions.count().to_string(), 2),
-            ];
-            for (col, (title, count, next)) in cols.iter_mut().zip(metrics) {
-                card(col, |ui| {
-                    ui.label(RichText::new(count).color(GREEN).size(34.).strong());
-                    if ui.link(title).clicked() {
-                        self.page = next
-                    }
-                });
-            }
-        });
-        if let Some(r) = self
-            .starts
-            .1
-            .as_ref()
-            .filter(|r| r.outcome != Outcome::Started)
-        {
-            card(ui, |ui| {
-                ui.heading("Letzter Spielstart");
-                start_report(ui, r);
-            });
-        }
-        card(ui, |ui| {
-            ui.heading("Spielebibliothek");
-            if self.games.is_empty() {
-                ui.label("Füge einen Spielordner hinzu oder suche nach installierten Spielen. Beim Scan bleiben die Dateien unverändert.");
-            } else {
-                let mut selected = None;
-                for g in self.games.iter().take(4) {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.link(&g.name).clicked() {
-                            selected = Some(g.clone())
-                        }
-                        ui.weak(&g.launcher);
-                    });
-                }
-                if let Some(g) = selected {
-                    self.select(ui, g);
-                    self.page = 1
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Bibliothek öffnen").clicked() {
-                    self.page = 1;
-                }
-                if ui.button("+  Spielordner").clicked() {
-                    self.add(ui)
-                }
-                if ui
-                    .add_enabled(!self.loading, egui::Button::new("Aktualisieren"))
-                    .clicked()
-                {
-                    self.refresh(ui)
-                }
-            });
-        });
-        card(ui, |ui| {
-            ui.heading("Grafiksystem");
-            if let Some(s) = &self.system {
-                if s.report.as_ref().is_none_or(|r| r.cards.is_empty()) {
-                    ui.label(
-                        "Kein PCI-Grafikgerät sichtbar. Lokale Dateien und Profile sind verfügbar.",
-                    );
-                }
-                for hint in s.advice() {
-                    ui.label(hint);
-                }
-                ui.weak(format!(
-                    "{}   ·   {} erkannte Vulkan-Layer",
-                    s.session,
-                    s.layers.len()
-                ));
-            } else {
-                ui.spinner();
-            }
-            if ui.link("Zur Treiberdiagnose").clicked() {
-                self.page = 5
-            }
-            let unlocks = if self.unlocks.has_open_checks() {
-                "Unlocks · Einrichtung prüfen"
-            } else {
-                "Unlocks für NVIDIA-Karten"
-            };
-            if ui.link(unlocks).clicked() {
-                self.page = 7
-            }
-        });
-        ui.columns(2, |cols| {
-            card(&mut cols[0], |ui| {
-                ui.heading("Versionen vergleichen");
-                ui.label(
-                    "MangoHud-Aufnahmen nach Spielprofil auswerten und Frametimes vergleichen.",
-                );
-                if ui.link("Zu den Messungen").clicked() {
-                    self.page = 4
-                }
-            });
-            card(&mut cols[1], |ui| {
-                ui.heading("Wiederherstellung");
-                ui.label(
-                    "Gesicherte DLLs prüfen und den Stand vor einem Wechsel wiederherstellen.",
-                );
-                if ui.link("Sicherungen öffnen").clicked() {
-                    self.page = 6
-                }
-            });
-        });
-        ui.collapsing("Datenspeicher", |ui| {
-            ui.monospace(self.root.display().to_string());
-        });
     }
     fn library_page(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -616,14 +498,14 @@ impl Manager {
             if ui.button("Erneut prüfen").clicked() {
                 self.refresh(ui);
             }
-            for tool in ["nvhdr", "nvvfg"] {
+            for layer in &system::LAYER_TOOLS {
+                let tool = layer.program;
                 if ui
                     .add_enabled(
                         system::find_layer_tool(tool).is_some(),
-                        egui::Button::new(format!("{tool} doctor")),
+                        egui::Button::new(format!("{} testen", layer.label)),
                     )
-                    .on_hover_text("Startet die Prüfung des externen Werkzeugs. Sie rechnet ein Testbild auf der Karte und kann über eine Minute dauern.")
-                    .on_disabled_hover_text(format!("{tool} ist nicht installiert"))
+                    .on_hover_text(format!("Startet „{tool} doctor“. Das rechnet ein Testbild auf der Karte und kann über eine Minute dauern."))
                     .clicked()
                 {
                     self.doctor = Some(format!("{tool} doctor läuft …"));
@@ -631,6 +513,14 @@ impl Manager {
                 }
             }
         });
+        for layer in &system::LAYER_TOOLS {
+            if system::find_layer_tool(layer.program).is_none() {
+                ui.weak(format!(
+                    "{} testen ist nicht möglich: „{}“ aus {} ist nicht installiert. Nur nötig für {}.",
+                    layer.label, layer.program, layer.folder, layer.purpose
+                ));
+            }
+        }
         if let Some(text) = &self.doctor {
             let mut close = false;
             card(ui, |ui| {
@@ -651,17 +541,22 @@ impl Manager {
             }
             ui.weak("Enthält lokale Hardware- und Treiberdaten");
         });
+        card(ui, |ui| {
+            ui.strong("Empfehlungen je Karte");
+            for hint in s.advice() {
+                if !hint.title.is_empty() {
+                    ui.colored_label(GREEN, hint.title);
+                }
+                ui.label(hint.text);
+            }
+        });
         for (title, details) in [
-            ("Empfehlungen je Architektur", s.advice().join("\n")),
             ("PCI-Geräte", s.cards()),
             ("NVIDIA Management Library", s.smi.clone()),
             ("Kernelmodule und Parameter", s.modules()),
             ("Vulkan · alle sichtbaren Geräte", s.vulkan.clone()),
             ("Layer-Manifeste", s.layers.join("  ·  ")),
-            (
-                "Sitzung und Werkzeuge",
-                format!("{}   ·   {}", s.session, s.tools.join(", ")),
-            ),
+            ("Sitzung und Werkzeuge", s.environment()),
         ] {
             card(ui, |ui| {
                 ui.strong(title);
@@ -766,6 +661,70 @@ mod window {
         .textures_delta
         .clear();
         settle(app, ctx);
+    }
+    #[test]
+    fn overview_leads_a_new_user_and_names_open_points() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, root) = (t.path().join("data"), t.path().join("Mein Spiel"));
+        fs::create_dir_all(&root).unwrap();
+        let ctx = egui::Context::default();
+        let shown = |app: &mut Manager, text: &str| {
+            let list = frame(app, &ctx, vec![]);
+            list.iter().any(|(t, _)| t.contains(text))
+        };
+        let mut app = Manager::new(data.clone());
+        app.system = Some(System::default());
+        assert!(shown(&mut app, "Erste Schritte"));
+        assert!(shown(&mut app, "Für kein Spiel ist ein Profil aktiv"));
+        assert!(!shown(&mut app, "offenen Punkte") && !shown(&mut app, "Offene Punkte"));
+
+        Book::set_active(&data, &root, "Leise", &Profile::default()).unwrap();
+        app.overview.outdated();
+        assert!(!shown(&mut app, "Erste Schritte"));
+        assert!(shown(&mut app, "Keine offenen Punkte"));
+        assert!(shown(&mut app, "Mein Spiel") && shown(&mut app, "Profil „Leise“"));
+
+        let journal = serde_json::json!({"game": root, "state": "Wechsel läuft", "rows": []});
+        storage::save(&data.join("backups/1/journal.json"), &journal).unwrap();
+        let start = Report {
+            time: 1,
+            game: root.clone(),
+            profile: "Leise".into(),
+            outcome: Outcome::Blocked,
+            notes: vec!["Grund".into()],
+        };
+        storage::save(&data.join("starts/1.json"), &start).unwrap();
+        app.overview.outdated();
+        app.starts_read = None;
+        assert!(shown(&mut app, "DLL-Wechsel unterbrochen · Mein Spiel"));
+        assert!(shown(&mut app, "Spielstart angehalten") && shown(&mut app, "Grund"));
+        assert!(!shown(&mut app, "Keine offenen Punkte"));
+        click(&mut app, &ctx, "Zu den Sicherungen");
+        assert_eq!(app.page, 6);
+    }
+    #[test]
+    fn no_page_stretches_its_text() {
+        fn check(shape: &egui::Shape) {
+            match shape {
+                egui::Shape::Vec(list) => list.iter().for_each(check),
+                egui::Shape::Text(t) => {
+                    assert!(!t.galley.job.justify, "{}", t.galley.job.text)
+                }
+                _ => {}
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let mut app = Manager::new(t.path().into());
+        app.system = Some(System::default());
+        app.game = Some(Game::folder(t.path().join("game")));
+        app.inventory = Some(Inventory::default());
+        let ctx = egui::Context::default();
+        for page in 0..PAGES.len() {
+            app.page = page;
+            let mut out = ctx.run_ui(Default::default(), |ui| app.draw(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().for_each(|s| check(&s.shape));
+        }
     }
     #[test]
     fn confirms_the_folder_and_takes_over_profiles_by_mouse() {

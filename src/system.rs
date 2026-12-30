@@ -1,7 +1,7 @@
 use crate::library::entries;
 use crate::wording;
 use gpu_unlocker::text::Lang;
-use gpu_unlocker::{Report, Sources};
+use gpu_unlocker::{Card, DriverKind, Generation, Report, Sources};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,13 +28,32 @@ pub fn installed(name: &str) -> bool {
 fn read(p: impl AsRef<Path>) -> String {
     fs::read_to_string(p).unwrap_or_default().trim().into()
 }
-/// The Vulkan layers with their own check: program and folder below the data
-/// directory, where their installers put them.
-pub const LAYER_TOOLS: [(&str, &str); 2] = [("nvhdr", "nv-hdr-vk"), ("nvvfg", "nv-vfg-vk")];
+/// A Vulkan layer with its own check.
+pub struct LayerTool {
+    pub program: &'static str,
+    /// Below the data directory, where its installer puts it. Also the name of the project.
+    pub folder: &'static str,
+    pub label: &'static str,
+    pub purpose: &'static str,
+}
+pub const LAYER_TOOLS: [LayerTool; 2] = [
+    LayerTool {
+        program: "nvhdr",
+        folder: "nv-hdr-vk",
+        label: "TrueHDR",
+        purpose: "HDR aus SDR-Spielen",
+    },
+    LayerTool {
+        program: "nvvfg",
+        folder: "nv-vfg-vk",
+        label: "VFG",
+        purpose: "Zwischenbilder ohne Unterstützung im Spiel",
+    },
+];
 
 /// `PATH` first, then the default folder, which is usually not in `PATH`.
 fn layer_tool(name: &str, path: &std::ffi::OsStr, data: &[PathBuf]) -> Option<PathBuf> {
-    let folder = LAYER_TOOLS.iter().find(|t| t.0 == name)?.1;
+    let folder = LAYER_TOOLS.iter().find(|t| t.program == name)?.folder;
     std::env::split_paths(path)
         .chain(data.iter().map(|d| d.join(folder)))
         .filter(|dir| dir.is_absolute())
@@ -138,13 +157,13 @@ pub struct System {
 }
 pub fn detect() -> System {
     let mut s = System {
-        session: std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| {
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                "Wayland".into()
-            } else {
-                "unbekannt".into()
-            }
-        }),
+        session: match std::env::var("XDG_SESSION_TYPE").as_deref() {
+            Ok("wayland") => "Wayland".into(),
+            Ok("x11") => "X11".into(),
+            Ok(other) if !other.is_empty() => other.into(),
+            _ if std::env::var_os("WAYLAND_DISPLAY").is_some() => "Wayland".into(),
+            _ => "unbekannt".into(),
+        },
         ..Default::default()
     };
     s.report = Some(Box::new(scan()));
@@ -166,9 +185,9 @@ pub fn detect() -> System {
             s.tools.push(cmd.into())
         }
     }
-    for (tool, _) in LAYER_TOOLS {
-        if find_layer_tool(tool).is_some() {
-            s.tools.push(tool.into())
+    for tool in LAYER_TOOLS {
+        if find_layer_tool(tool.program).is_some() {
+            s.tools.push(tool.program.into())
         }
     }
     s.smi = run(
@@ -251,68 +270,158 @@ fn graphics_summary(details: &str) -> String {
     }
     result.join("\n")
 }
+/// Advice for one kind of card, or a general note without a title.
+pub struct Hint {
+    pub title: String,
+    pub text: String,
+}
+pub fn driver(card: &Card) -> String {
+    match &card.driver_version {
+        Some(version) => format!("{} {version}", wording::de(&card.driver)),
+        None => wording::de(&card.driver),
+    }
+}
+/// Series number of the first GeForce RTX card named in the text.
+fn series(text: &str) -> Option<u8> {
+    let (_, tail) = text.split_once("GeForce RTX ")?;
+    let series = tail.get(..2)?.parse().ok()?;
+    [20, 30, 40, 50].contains(&series).then_some(series)
+}
+fn series_advice(series: u8) -> &'static str {
+    match series {
+        20 => {
+            "Super Resolution mit Modell K testen. FG-Mods für Turing sind experimentell.\nDatentypen: FP16, kein natives BF16"
+        }
+        30 => {
+            "Super Resolution mit Modell K testen. VFG oder experimentelle Ampere-Mods prüfen.\nDatentypen: FP16, BF16, TF32"
+        }
+        40 => {
+            "DLSS FG 2× bei Spielunterstützung oder Smooth Motion. MFG per Mod ist experimentell.\nDatentypen: FP16, BF16, TF32"
+        }
+        _ => {
+            "DLSS MFG bis 6× bei passender Integration. Dynamisches MFG unter Proton prüfen.\nDatentypen: FP16, BF16, TF32"
+        }
+    }
+}
+fn card_series(card: &Card) -> Option<u8> {
+    let chip = card.chip.as_deref().unwrap_or_default();
+    match card.generation {
+        // GTX 16 and its relatives.
+        Generation::Turing if chip.starts_with("TU11") => None,
+        Generation::Turing => Some(20),
+        Generation::Ampere => Some(30),
+        Generation::Ada => Some(40),
+        Generation::Blackwell => Some(50),
+        Generation::Other => card.name.as_deref().and_then(series),
+    }
+}
+fn card_advice(card: &Card) -> Hint {
+    let text = match card_series(card) {
+        Some(series) => series_advice(series),
+        None if card.generation == Generation::Turing => {
+            "Dieser Chip hat keine Tensor-Kerne. DLSS läuft auf der Karte nicht."
+        }
+        None => "Nicht als RTX-Karte erkannt. DLSS braucht eine RTX-Karte.",
+    };
+    let mut title = wording::card(card);
+    if card.generation != Generation::Other {
+        title += &format!(" · {}", wording::de(&card.generation))
+    }
+    Hint {
+        title,
+        text: text.into(),
+    }
+}
 impl System {
-    pub fn rtx(&self) -> Vec<u8> {
-        let mut rtx = Vec::new();
-        for row in self.smi.lines().chain(self.vulkan.lines()) {
-            if let Some((_, tail)) = row.split_once("GeForce RTX ")
-                && let Some(series) = tail.get(..2).and_then(|s| s.parse::<u8>().ok())
-                && [20, 30, 40, 50].contains(&series)
-            {
-                rtx.push(series)
+    fn list(&self) -> impl Iterator<Item = &Card> {
+        self.report.iter().flat_map(|r| &r.cards)
+    }
+    pub fn has_nvidia(&self) -> bool {
+        self.list().any(|c| c.vendor == 0x10de)
+    }
+    /// Cards with the same name and driver appear once, with their number.
+    pub fn groups(&self) -> Vec<(usize, &Card)> {
+        let mut groups: Vec<(usize, &Card)> = Vec::new();
+        for card in self.list() {
+            let same =
+                |c: &Card| wording::card(c) == wording::card(card) && driver(c) == driver(card);
+            match groups.iter_mut().find(|(_, c)| same(c)) {
+                Some(group) => group.0 += 1,
+                None => groups.push((1, card)),
             }
         }
-        rtx.sort();
-        rtx.dedup();
-        rtx
+        groups
     }
-    pub fn advice(&self) -> Vec<String> {
-        let mut result = vec![];
-        for generation in self.rtx() {
-            let (gaming, tensor) = match generation {
-                20 => (
-                    "SR mit K testen. FG-Mods für Turing sind experimentell.",
-                    "FP16 · kein natives BF16",
-                ),
-                30 => (
-                    "SR mit K testen. VFG oder experimentelle Ampere-Mods prüfen.",
-                    "FP16, BF16, TF32",
-                ),
-                40 => (
-                    "DLSS FG 2× bei Spielunterstützung oder Smooth Motion. MFG per Mod ist experimentell.",
-                    "FP16, BF16, TF32",
-                ),
-                _ => (
-                    "DLSS MFG bis 6× bei passender Integration. Dynamisches MFG unter Proton prüfen.",
-                    "FP16, BF16, TF32",
-                ),
-            };
-            result.push(format!("RTX {generation} · {gaming}\n{tensor}"));
-        }
-        if self.vulkan.contains("DRIVER_ID_MESA_NVK") || self.vulkan.contains("driverName = NVK") {
-            result.push(
-                "Mesa NVK erkannt · DLSS experimentell. Passenden GPU-Code in der Laufzeit prüfen."
-                    .into(),
-            )
+    /// Series of the cards. The PCI data name the chip even without `nvidia-smi` and Vulkan,
+    /// whose outputs only help out where no NVIDIA card is listed.
+    pub fn rtx(&self) -> Vec<u8> {
+        let mut found: Vec<_> = if self.has_nvidia() {
+            let cards = self.list().filter(|c| c.vendor == 0x10de);
+            cards.filter_map(card_series).collect()
+        } else {
+            let lines = self.smi.lines().chain(self.vulkan.lines());
+            lines.filter_map(series).collect()
+        };
+        found.sort();
+        found.dedup();
+        found
+    }
+    /// One entry for each different NVIDIA card.
+    pub fn advice(&self) -> Vec<Hint> {
+        let mut result: Vec<Hint> = Vec::new();
+        for card in self.list().filter(|c| c.vendor == 0x10de) {
+            let hint = card_advice(card);
+            if !result.iter().any(|h| h.title == hint.title) {
+                result.push(hint)
+            }
         }
         if result.is_empty() {
-            result.push("Keine eindeutige RTX-Serie ermittelt. NVML und Vulkan prüfen.".into())
+            result.extend(self.rtx().into_iter().map(|n| Hint {
+                title: format!("RTX {n}"),
+                text: series_advice(n).into(),
+            }))
+        }
+        let note = |text: &str| Hint {
+            title: String::new(),
+            text: text.into(),
+        };
+        if result.is_empty() {
+            result.push(note(if self.list().next().is_none() {
+                "Keine Grafikkarte erkannt. Lokale Dateien und Profile sind trotzdem verfügbar."
+            } else {
+                "Keine NVIDIA-Karte gefunden. DLSS braucht eine RTX-Karte. Lokale Dateien und Profile sind trotzdem verfügbar."
+            }))
+        }
+        if self.list().any(|c| {
+            c.vendor == 0x10de && matches!(c.driver, DriverKind::Nouveau | DriverKind::Nova)
+        }) || self.vulkan.contains("DRIVER_ID_MESA_NVK")
+            || self.vulkan.contains("driverName = NVK")
+        {
+            result.push(note(
+                "Mesa NVK erkannt · DLSS experimentell. Passenden GPU-Code in der Laufzeit prüfen.",
+            ))
         }
         result
+    }
+    pub fn environment(&self) -> String {
+        format!("Sitzung: {}\nWerkzeuge: {}", self.session, self.tools())
+    }
+    fn tools(&self) -> String {
+        if self.tools.is_empty() {
+            "keines der bekannten Programme gefunden, zum Beispiel Steam, MangoHud, Gamescope oder vulkaninfo".into()
+        } else {
+            self.tools.join(", ")
+        }
     }
     /// Every graphics device with its driver and the state of its unlocks.
     pub fn cards(&self) -> String {
         let mut lines = Vec::new();
-        for card in self.report.iter().flat_map(|r| &r.cards) {
+        for card in self.list() {
             lines.push(format!(
-                "{} · {} · {}{}",
+                "{} · {} · {}",
                 card.pci,
                 wording::card(card),
-                wording::de(&card.driver),
-                card.driver_version
-                    .as_ref()
-                    .map(|v| format!(" {v}"))
-                    .unwrap_or_default()
+                driver(card)
             ));
             for unlock in &card.unlocks {
                 let text = match &unlock.availability {
@@ -350,8 +459,12 @@ impl System {
             self.modules(),
             self.vulkan,
             self.layers.join("\n"),
-            self.tools.join(", "),
-            self.advice().join("\n")
+            self.tools(),
+            self.advice()
+                .iter()
+                .map(|h| format!("{}\n{}", h.title, h.text).trim().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
         )
     }
 }
@@ -363,7 +476,8 @@ fn separates_vulkan_devices() {
         ),
         ..Default::default()
     };
-    assert_eq!(s.rtx(), vec![30, 40]);
+    let titles: Vec<_> = s.advice().into_iter().map(|h| h.title).collect();
+    assert_eq!(titles, ["RTX 30", "RTX 40", ""]);
     assert!(s.report().contains("Mesa NVK erkannt"));
     assert!(!s.report().contains("private"));
     assert!(s.vulkan.contains("pciBus = 3"));
@@ -386,6 +500,76 @@ mod tests {
         };
         assert!(s.cards().contains("nvdriver (Community-Treiber)"));
         assert!(!s.cards().contains("offene Kernelmodule"));
+    }
+
+    #[test]
+    fn advice_follows_the_chip_of_each_card() {
+        let system = |m: &Machine| System {
+            report: Some(Box::new(m.scan())),
+            ..Default::default()
+        };
+        let mut m = Machine::example();
+        let s = system(&m);
+        let groups: Vec<_> = s
+            .groups()
+            .iter()
+            .map(|(n, c)| (*n, c.name.clone()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (2, Some("NVIDIA GeForce RTX 5060 Ti".into())),
+                (1, Some("NVIDIA GeForce RTX 3060 Ti".into()))
+            ]
+        );
+        let text = s.report();
+        assert!(text.contains("RTX 5060 Ti · Blackwell\nDLSS MFG"), "{text}");
+        assert!(
+            text.contains("RTX 3060 Ti · Ampere\nSuper Resolution"),
+            "{text}"
+        );
+        assert_eq!((s.advice().len(), s.rtx()), (2, vec![30, 50]));
+        // The PCI data are enough.
+        m.sources.smi_query = None;
+        let titles: Vec<_> = system(&m).advice().into_iter().map(|h| h.title).collect();
+        assert_eq!(
+            titles,
+            ["NVIDIA GB206 · Blackwell", "NVIDIA GA104 · Ampere"]
+        );
+
+        let only = |vendor, device, driver| {
+            let m = Machine::new();
+            m.device(AMPERE, vendor, device, driver);
+            let s = system(&m);
+            assert_eq!(s.has_nvidia(), vendor == 0x10de);
+            s.advice()
+                .iter()
+                .map(|h| h.text.clone())
+                .collect::<String>()
+        };
+        assert!(only(0x1002, 0x744c, "amdgpu").starts_with("Keine NVIDIA-Karte"));
+        assert!(only(0x10de, 0x2184, "nvidia").contains("keine Tensor-Kerne"));
+        assert!(only(0x10de, 0x1b80, "nvidia").starts_with("Nicht als RTX-Karte"));
+        assert!(only(0x10de, 0x2489, "nouveau").contains("Mesa NVK"));
+        assert!(
+            system(&Machine::new()).advice()[0]
+                .text
+                .starts_with("Keine Grafikkarte")
+        );
+    }
+
+    #[test]
+    fn missing_tools_are_named_as_missing() {
+        let mut s = System {
+            session: "Wayland".into(),
+            ..Default::default()
+        };
+        assert!(s.environment().contains("Werkzeuge: keines"));
+        s.tools = vec!["steam".into(), "mangohud".into()];
+        assert_eq!(
+            s.environment(),
+            "Sitzung: Wayland\nWerkzeuge: steam, mangohud"
+        );
     }
 
     #[test]

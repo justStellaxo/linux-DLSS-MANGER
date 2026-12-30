@@ -3,9 +3,13 @@ mod profiles;
 pub mod theme;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crate::{
+    launch::{self, Outcome, Report},
     library::{self, Game, Inventory},
     storage,
     system::{self, System},
@@ -14,14 +18,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 enum Event {
     Library(Vec<Game>),
     System(System),
-    Scan(
-        PathBuf,
-        Inventory,
-        Vec<(PathBuf, Result<crate::catalog::Item, String>)>,
-    ),
+    Scan(PathBuf, Inventory, crate::activation::Installed),
     Measured(PathBuf, Result<Vec<crate::bench::Run>, String>),
     Runtime(PathBuf, String),
-    Operation(String),
+    Operation(Result<String, String>),
     Info(String),
 }
 const PAGES: [&str; 7] = [
@@ -53,6 +53,10 @@ pub struct Manager {
     loading: bool,
     page: usize,
     smoke: bool,
+    closing: bool,
+    /// Last start of the selected game and of any game, with the time of reading.
+    starts: (Option<Report>, Option<Report>),
+    starts_read: Option<Instant>,
 }
 impl Manager {
     pub fn new(root: PathBuf) -> Self {
@@ -76,6 +80,9 @@ impl Manager {
             started: false,
             loading: false,
             page: 0,
+            closing: false,
+            starts: (None, None),
+            starts_read: None,
             smoke: std::env::args_os()
                 .nth(1)
                 .is_some_and(|s| s == "--smoke-test"),
@@ -95,7 +102,7 @@ impl Manager {
                 }
                 Event::Scan(path, inv, inspected) => {
                     if self.game.as_ref().is_some_and(|g| g.root == path) {
-                        self.versions.inspected(inspected);
+                        self.versions.inspected(&self.root, inspected);
                         self.inventory = Some(inv)
                     }
                 }
@@ -105,16 +112,20 @@ impl Manager {
                         self.runtime = info
                     }
                 }
-                Event::Operation(msg) => {
+                Event::Operation(result) => {
                     self.versions.done(&self.root);
+                    self.editor.reload(&self.root);
                     if let Some(game) = self.game.clone() {
                         self.select(ui, game)
                     }
-                    self.message = msg;
+                    // Keep the window open so that a failure is seen.
+                    self.closing &= result.is_ok();
+                    self.message = result.unwrap_or_else(|e| e);
                 }
                 Event::Info(text) => self.message = text,
             }
         }
+        self.read_starts();
         egui::Panel::left("sidebar")
             .exact_size(208.)
             .resizable(false)
@@ -183,6 +194,7 @@ impl Manager {
 impl eframe::App for Manager {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.draw(ui);
+        self.guard_close(ui.ctx());
         if self.smoke {
             if self.page + 1 == PAGES.len() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -192,6 +204,81 @@ impl eframe::App for Manager {
             }
         }
     }
+}
+impl Manager {
+    /// Closing during a swap would leave an open operation behind.
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        if !self.versions.writing {
+            if self.closing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            }
+        } else if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = true;
+            self.message = "Dateien werden noch gewechselt. Das Fenster schließt danach.".into();
+        }
+    }
+    fn read_starts(&mut self) {
+        if self
+            .starts_read
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.starts_read = Some(Instant::now());
+        self.starts = (
+            self.game
+                .as_ref()
+                .and_then(|g| launch::last(&self.root, &g.root)),
+            launch::latest(&self.root),
+        );
+    }
+}
+fn start_report(ui: &mut Ui, r: &Report) {
+    let color = match r.outcome {
+        Outcome::Started => GREEN,
+        Outcome::Reduced => Color32::YELLOW,
+        Outcome::Blocked => Color32::LIGHT_RED,
+    };
+    let name = r.game.file_name().unwrap_or_default().to_string_lossy();
+    ui.colored_label(color, format!("{} · {}", r.when(), r.title()));
+    if !name.is_empty() {
+        ui.weak(if r.profile.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{name} · Profil „{}“", r.profile)
+        });
+    }
+    for note in &r.notes {
+        ui.label(note);
+    }
+}
+#[test]
+fn window_waits_for_a_running_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Manager::new(dir.path().into());
+    let ctx = egui::Context::default();
+    let commands = |app: &mut Manager| {
+        let mut input = egui::RawInput::default();
+        let view = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        view.events.push(egui::ViewportEvent::Close);
+        let mut out = ctx.run_ui(input, |ui| app.guard_close(ui.ctx()));
+        out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    };
+    let (cancel, close) = (
+        egui::ViewportCommand::CancelClose,
+        egui::ViewportCommand::Close,
+    );
+    assert!(!commands(&mut app).contains(&cancel));
+    app.versions.writing = true;
+    assert!(commands(&mut app).contains(&cancel));
+    assert!(!commands(&mut app).contains(&close));
+    app.versions.done(dir.path());
+    let last = commands(&mut app);
+    assert!(last.contains(&close) && !last.contains(&cancel));
 }
 #[test]
 fn renders_every_page() {
@@ -233,6 +320,7 @@ impl Manager {
     }
     fn select(&mut self, ui: &Ui, game: Game) {
         self.inventory = None;
+        self.starts_read = None;
         self.runtime.clear();
         let dir = game.root.clone();
         self.message.clear();
@@ -242,25 +330,14 @@ impl Manager {
                 self.message = e.to_string()
             }
             if let Err(e) = self.editor.load(&self.root, &game) {
-                self.message = e.to_string()
+                self.message = format!("{e:#}")
             }
             self.versions.set_picks(self.editor.draft.dlls.clone());
         }
         self.game = Some(game);
         self.work(ui, move || {
             let inv = library::inventory(&dir);
-            let inspected = inv
-                .dlls
-                .iter()
-                .map(|p| {
-                    (
-                        p.clone(),
-                        crate::catalog::read(p)
-                            .map(|(_, i)| i)
-                            .map_err(|e| e.to_string()),
-                    )
-                })
-                .collect();
+            let inspected = crate::activation::inspect(&inv);
             Event::Scan(dir, inv, inspected)
         });
     }
@@ -304,6 +381,17 @@ impl Manager {
                 });
             }
         });
+        if let Some(r) = self
+            .starts
+            .1
+            .as_ref()
+            .filter(|r| r.outcome != Outcome::Started)
+        {
+            card(ui, |ui| {
+                ui.heading("Letzter Spielstart");
+                start_report(ui, r);
+            });
+        }
         card(ui, |ui| {
             ui.heading("Spielebibliothek");
             if self.games.is_empty() {
@@ -579,5 +667,122 @@ fn populated_views_and_profile_storage() {
         let mut output = ctx.run_ui(Default::default(), |ui| m.draw(ui));
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
+    }
+}
+#[cfg(test)]
+mod window {
+    use super::*;
+    use crate::{book::Book, catalog, profile::Profile, testpe::dll};
+    use std::fs;
+
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Vec(list) => list.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => {
+                out.push((t.galley.job.text.clone(), t.pos + t.galley.size() / 2.))
+            }
+            _ => {}
+        }
+    }
+    fn frame(
+        app: &mut Manager,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let input = egui::RawInput {
+            // Tall enough to need no scrolling.
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 3000.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        let mut list = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut list));
+        list
+    }
+    fn click(app: &mut Manager, ctx: &egui::Context, label: &str) {
+        frame(app, ctx, vec![]);
+        let list = frame(app, ctx, vec![]);
+        // Headings repeat some labels, the button comes last.
+        let (_, pos) = list
+            .iter()
+            .rev()
+            .find(|(t, _)| t.starts_with(label))
+            .unwrap_or_else(|| panic!("„{label}“ fehlt in {list:?}"));
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos: *pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(app, ctx, vec![egui::Event::PointerMoved(*pos), button]);
+        }
+    }
+    fn settle(app: &mut Manager, ctx: &egui::Context) {
+        for _ in 0..500 {
+            frame(app, ctx, vec![]);
+            if !app.versions.busy && app.inventory.is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("Vorgang endet nicht")
+    }
+    #[test]
+    fn activates_and_closes_an_interrupted_swap_by_mouse() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, root) = (t.path().join("data"), t.path().join("game"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("nvngx_dlss.dll");
+        let file = |v| dll("nvngx_dlss.dll", [v, 1, 0, 0], b"");
+        fs::write(&path, file(3)).unwrap();
+        let item = catalog::put(&data, 0, &file(310), "Test").unwrap();
+        let mut p = Profile::default();
+        p.dlls.insert(path.clone(), item.sha.clone());
+        Book::save(&data, &root, "Neu", &p, None).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(data.clone());
+        app.system = Some(System::default());
+        app.page = 3;
+        ctx.run_ui(Default::default(), |ui| {
+            app.select(ui, Game::folder(root.clone()))
+        })
+        .textures_delta
+        .clear();
+        settle(&mut app, &ctx);
+        click(&mut app, &ctx, "Neu");
+        click(&mut app, &ctx, "Spiel beendet, Offline");
+        assert_eq!(fs::read(&path).unwrap(), file(3));
+        click(&mut app, &ctx, "Aktivieren");
+        settle(&mut app, &ctx);
+        assert!(app.message.contains("ist aktiv"), "{}", app.message);
+        assert_eq!(fs::read(&path).unwrap(), file(310));
+        let shown = frame(&mut app, &ctx, vec![]);
+        assert!(shown.iter().any(|(t, _)| t == "Aktiv · Neu"));
+
+        let (dir, mut s) = crate::swap::snapshots(&data).remove(0);
+        s.state = "Wechsel läuft".into();
+        storage::save(&dir.join("journal.json"), &s).unwrap();
+        app.page = 6;
+        click(&mut app, &ctx, "Aktuellen Stand übernehmen");
+        click(&mut app, &ctx, "Stand übernehmen und abschließen");
+        settle(&mut app, &ctx);
+        assert!(!crate::swap::snapshots(&data)[0].1.open());
+        click(&mut app, &ctx, "Wiederherstellen");
+        click(&mut app, &ctx, "Wiederherstellen");
+        settle(&mut app, &ctx);
+        assert_eq!(fs::read(&path).unwrap(), file(3));
+        assert!(
+            app.message.contains("verlangt andere DLLs"),
+            "{}",
+            app.message
+        );
     }
 }

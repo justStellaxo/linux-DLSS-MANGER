@@ -1,5 +1,9 @@
 use super::*;
 use crate::{
+    activation::{self, Outlook, State},
+    system::System,
+};
+use crate::{
     book::{self, Book},
     profile::{self, Profile},
 };
@@ -11,6 +15,8 @@ pub(super) struct Editor {
     pub draft: Profile,
     pub name: String,
     pub ack: bool,
+    /// What the confirmation was given for.
+    confirmed: Vec<String>,
     broken: Option<String>,
 }
 impl Editor {
@@ -170,33 +176,165 @@ fn options(ui: &mut Ui, p: &mut Profile) {
         });
     });
 }
+/// Reasons why requested options may stay without effect on this system.
+fn doubts(p: &Profile, s: &System, inv: &Inventory) -> Vec<String> {
+    let mut list = Vec::new();
+    if p.proxy_mod() {
+        let dll = format!("{}.dll", profile::PROXY[p.proxy]);
+        if !inv.mods.contains(&dll) {
+            list.push(format!(
+                "{dll} wurde im Spielordner nicht gefunden. Der gewählte Mod ist vermutlich nicht installiert."
+            ))
+        }
+    }
+    let cards = s.rtx();
+    if !cards.is_empty() {
+        let need = match p.fg {
+            2 if p.multiplier > 2 || p.dynamic => 50,
+            2 | 3 => 40,
+            _ => 0,
+        };
+        if !cards.iter().any(|g| *g >= need) {
+            list.push(format!(
+                "Für diesen Standardpfad ist mindestens RTX {need} vorgesehen."
+            ))
+        }
+        if matches!(p.fg, 8 | 9) && !cards.contains(&30) {
+            list.push("Keine passende Ampere-Karte nachgewiesen.".into())
+        }
+    }
+    let layers = s.layers.join(" ").to_ascii_lowercase();
+    for (on, key) in [
+        (p.fg == 3, "nv_present"),
+        (p.fg == 4, "vfg"),
+        (p.fg == 5, "lsfg"),
+        (p.fg == 9, "sm86"),
+        (p.hdr == 2, "hdrvk"),
+    ] {
+        if on && !layers.contains(key) {
+            list.push(format!("Kein passendes Layer-Manifest gefunden · {key}"))
+        }
+    }
+    list
+}
+enum Request {
+    Activate,
+    Catalog,
+    Backups,
+}
 impl Manager {
     pub(super) fn profile_page(&mut self, ui: &mut Ui) {
-        let Some(g) = self.game.as_ref() else {
+        if self.game.is_none() {
             ui.label("Ein Profil speichert die Startoptionen und die gewünschte DLL-Auswahl pro Installation.");
             if ui.button("Spiel auswählen").clicked() {
                 self.page = 1
             }
             return;
-        };
+        }
+        if self.versions.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Dateivorgang läuft …");
+            });
+        }
+        let request = ui
+            .add_enabled_ui(!self.versions.busy, |ui| self.profile_editor(ui))
+            .inner;
+        match request {
+            Some(Request::Catalog) => self.page = 2,
+            Some(Request::Backups) => self.page = 6,
+            Some(Request::Activate) => {
+                let root = self.game.as_ref().unwrap().root.clone();
+                let e = &mut self.editor;
+                e.name = e.name.trim().to_owned();
+                let (name, draft) = (e.name.clone(), e.draft.clone());
+                let known = e.book.profiles.get(&name).cloned();
+                self.write_task(ui, move |data| {
+                    activation::activate(data, &root, &name, &draft, known.as_ref())
+                })
+            }
+            None => {}
+        }
+    }
+    fn profile_editor(&mut self, ui: &mut Ui) -> Option<Request> {
+        let g = self.game.as_ref()?;
         let editor = &mut self.editor;
-        if editor.broken.is_some() {
+        if let Some(reason) = &editor.broken {
+            ui.colored_label(Color32::LIGHT_RED, reason);
+            ui.label("Die Datei bleibt erhalten. Beim Neuanfang wird sie umbenannt und liegt weiter im Datenordner unter „profiles“. Bei einer Datei aus einer neueren Version hilft ein Update der App.");
+            if ui.button("Datei beiseitelegen und neu beginnen").clicked() {
+                self.message = match book::set_aside(&self.root, &g.root)
+                    .and_then(|path| editor.load(&self.root, g).map(|_| path))
+                {
+                    Ok(path) => format!("Alte Profildatei: {}", path.display()),
+                    Err(e) => format!("{e:#}"),
+                };
+                self.versions.set_picks(editor.draft.dlls.clone());
+            }
+            return None;
+        }
+        if !editor.book.notice.is_empty() {
+            ui.colored_label(Color32::YELLOW, &editor.book.notice);
+        }
+        let active = &editor.book.selected;
+        if editor.book.active.is_some() {
+            ui.colored_label(GREEN, format!("Aktiv · {active}"));
+        } else if editor.book.active_damaged.is_some() {
             ui.colored_label(
                 Color32::LIGHT_RED,
-                "Gespeicherte Profile konnten nicht gelesen werden. Keine Änderungen möglich.",
+                format!("Das aktive Profil „{active}“ ist nicht lesbar. Ein anderes aktivieren."),
             );
-            return;
+        } else {
+            ui.weak("Noch kein Profil aktiv");
         }
         let mut reset = false;
-        ui.horizontal_wrapped(|ui|{
-            ui.label("Laden");
-            for (name,p) in &editor.book.profiles{
-                if ui.selectable_label(editor.name==*name,name).clicked(){editor.name=name.clone();editor.draft=p.clone();reset=true;}
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Bearbeiten");
+            for (name, p) in &editor.book.profiles {
+                if ui.selectable_label(editor.name == *name, name).clicked() {
+                    editor.name = name.clone();
+                    editor.draft = p.clone();
+                    reset = true;
+                }
             }
-            if ui.button("JSON importieren").clicked()&&let Some(path)=rfd::FileDialog::new().add_filter("Profil",&["json"]).pick_file(){
-                match Profile::import(&path){Ok(p)=>{editor.draft=p;editor.name="Import".into();reset=true;self.message="Optionen importiert. Eigene Befehle und Dateipfade bleiben ausgeschlossen.".into()},Err(e)=>self.message=e.to_string()}
+            if ui.button("JSON importieren").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Profil", &["json"])
+                    .pick_file()
+            {
+                match Profile::import(&path) {
+                    Ok(p) => {
+                        editor.draft = p;
+                        editor.name = "Import".into();
+                        reset = true;
+                        self.message = "Optionen importiert. Eigene Befehle und Dateipfade bleiben ausgeschlossen.".into()
+                    }
+                    Err(e) => self.message = format!("{e:#}"),
+                }
             }
         });
+        let mut drop = None;
+        for (name, d) in &editor.book.damaged {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    format!("„{name}“ ist nicht nutzbar · {}", d.reason),
+                );
+                if ui
+                    .button("Eintrag entfernen")
+                    .on_hover_text("Eine Kopie der bisherigen Datei bleibt im Datenordner")
+                    .clicked()
+                {
+                    drop = Some(name.clone())
+                }
+            });
+        }
+        if let Some(name) = drop {
+            match Book::remove_damaged(&self.root, &g.root, &name) {
+                Ok(book) => editor.book = book,
+                Err(e) => self.message = format!("{e:#}"),
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Vorlagen");
             for (i, name) in profile::PRESETS.iter().enumerate() {
@@ -209,44 +347,25 @@ impl Manager {
         });
         if reset {
             self.versions.set_picks(editor.draft.dlls.clone());
-            editor.ack = false
         }
         editor.draft.dlls = self.versions.pinned();
-        let external =
-            editor.draft.fg >= 3 || editor.draft.hdr == 2 || editor.draft.nvk || editor.draft.nr;
-        if external {
-            ui.checkbox(
-                &mut editor.ack,
-                "Offline-Spiel ohne Anti-Cheat, externe Komponenten geprüft, kein zweites FG",
-            );
-        }
-        let can_save = (!external || editor.ack)
-            && self
-                .inventory
-                .as_ref()
-                .is_some_and(|i| !i.incomplete && i.protected.is_empty());
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
             ui.text_edit_singleline(&mut editor.name);
             if ui
-                .add_enabled(can_save, egui::Button::new("Speichern und aktivieren"))
+                .button("Speichern")
+                .on_hover_text(
+                    "Merkt sich die Einstellungen. Spiel und aktives Profil bleiben, wie sie sind.",
+                )
                 .clicked()
             {
-                self.message = match editor.save(&self.root).and_then(|_| {
-                    editor.book = Book::set_active(
-                        &self.root,
-                        &editor.book.root,
-                        &editor.name,
-                        &editor.draft,
-                    )?;
-                    Ok(())
-                }) {
-                    Ok(_) => "Profil gespeichert".into(),
-                    Err(e) => e.to_string(),
+                self.message = match editor.save(&self.root) {
+                    Ok(_) => "Profil gespeichert. Wirksam wird es mit „Aktivieren“.".into(),
+                    Err(e) => format!("{e:#}"),
                 }
             }
             if ui
-                .add_enabled(can_save, egui::Button::new("Als globale Vorgabe"))
+                .button("Als globale Vorgabe")
                 .on_hover_text("Für neue Spiele, ohne lokale DLL-Pfade")
                 .clicked()
             {
@@ -257,180 +376,205 @@ impl Manager {
                     .and_then(|_| storage::save(&self.root.join("global.json"), &p))
                 {
                     Ok(_) => "Vorgabe für neue Spiele gespeichert".into(),
-                    Err(e) => e.to_string(),
+                    Err(e) => format!("{e:#}"),
                 }
             }
         });
+        let mut request = None;
+        let pins = editor.draft.pins().count();
         if ui
-            .link(format!(
-                "{} festgelegte DLLs · Im Katalog ändern und anwenden",
-                editor.draft.dlls.len()
-            ))
+            .link(match pins {
+                0 => "DLLs · Original des Spiels · Im Katalog ändern".into(),
+                n => format!("DLLs · {n} festgelegt, übrige Original · Im Katalog ändern"),
+            })
             .clicked()
         {
-            self.page = 2
+            request = Some(Request::Catalog)
         }
-        let prior = editor.draft.clone();
         options(ui, &mut editor.draft);
-        if prior != editor.draft {
-            editor.ack = false
-        }
         let p = &editor.draft;
-        let plan = match p.plan() {
-            Ok(plan) => plan,
-            Err(e) => {
-                ui.colored_label(Color32::LIGHT_RED, e.to_string());
-                return;
-            }
-        };
         let Some(inv) = &self.inventory else {
             ui.spinner();
-            return;
+            return request;
         };
-        if inv.incomplete || !inv.protected.is_empty() {
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                "Kein Profilstart bei Schutzmerkmalen oder unvollständiger Prüfung.",
+        let outlook = activation::outlook(
+            p,
+            &State {
+                root: &g.root,
+                inventory: inv,
+                installed: &self.versions.installed,
+                catalog: &self.versions.all,
+                history: &self.versions.history,
+            },
+            |tool| {
+                self.system
+                    .as_ref()
+                    .is_none_or(|s| s.tools.iter().any(|t| t == tool))
+            },
+        );
+        let doubts = self
+            .system
+            .as_ref()
+            .map(|s| doubts(p, s, inv))
+            .unwrap_or_default();
+        let current = editor.book.active.as_ref() == Some(p)
+            && editor.book.selected == editor.name
+            && outlook.changes.is_empty();
+        activation_card(
+            ui,
+            editor.name.trim(),
+            (&mut editor.ack, &mut editor.confirmed),
+            p,
+            (&outlook, &doubts),
+            current,
+            &mut request,
+        );
+        if let Some(r) = &self.starts.0 {
+            card(ui, |ui| {
+                ui.strong("Letzter Start über den Profilstarter");
+                start_report(ui, r);
+            });
+        }
+        if let Ok(plan) = p.plan() {
+            card(ui, |ui| {
+                if let Err(e) = start_card(ui, g, &plan.preview(), current) {
+                    self.message = format!("{e:#}")
+                }
+            });
+        }
+        request
+    }
+}
+fn activation_card(
+    ui: &mut Ui,
+    name: &str,
+    (ack, confirmed): (&mut bool, &mut Vec<String>),
+    p: &Profile,
+    (outlook, doubts): (&Outlook, &[String]),
+    current: bool,
+    request: &mut Option<Request>,
+) {
+    card(ui, |ui| {
+        ui.strong("Aktivieren");
+        if current {
+            ui.colored_label(GREEN, "Dieses Profil ist aktiv und die DLLs passen.");
+        } else if outlook.steps.is_empty() {
+            ui.label("Übernimmt die Startoptionen. Die DLLs im Spiel passen bereits.");
+        } else {
+            ui.label(
+                "Übernimmt die Startoptionen und tauscht diese Dateien, jeweils mit Sicherung:",
             );
+            for step in &outlook.steps {
+                ui.monospace(step);
+            }
+        }
+        for hint in outlook.hints.iter().chain(doubts) {
+            ui.colored_label(Color32::YELLOW, hint);
+        }
+        for blocker in &outlook.blockers {
+            ui.colored_label(Color32::LIGHT_RED, blocker);
+        }
+        if !outlook.blockers.is_empty() {
+            if ui.link("Sicherungen öffnen").clicked() {
+                *request = Some(Request::Backups)
+            }
             return;
         }
-        let mut missing = Vec::new();
-        if let Some(s) = &self.system {
-            for (on, cmd) in [
-                (p.gamemode, "gamemoderun"),
-                (p.gamescope, "gamescope"),
-                (p.hud && !p.gamescope, "mangohud"),
-                (p.hud && p.gamescope, "mangoapp"),
-            ] {
-                if on && !s.tools.iter().any(|t| t == cmd) {
-                    missing.push(cmd.to_string());
-                }
-            }
-            let cards = s.rtx();
-            if !cards.is_empty() {
-                let need = match p.fg {
-                    2 if p.multiplier > 2 || p.dynamic => 50,
-                    2 | 3 => 40,
-                    _ => 0,
-                };
-                if !cards.iter().any(|g| *g >= need) {
-                    ui.colored_label(
-                        Color32::YELLOW,
-                        format!("Für diesen Standardpfad ist mindestens RTX {need} vorgesehen."),
-                    );
-                }
-                if matches!(p.fg, 8 | 9) && !cards.contains(&30) {
-                    ui.colored_label(Color32::YELLOW, "Keine passende Ampere-Karte nachgewiesen.");
-                }
-            }
-            let layers = s.layers.join(" ").to_ascii_lowercase();
-            for (on, key) in [
-                (p.fg == 3, "nv_present"),
-                (p.fg == 4, "vfg"),
-                (p.fg == 5, "lsfg"),
-                (p.fg == 9, "sm86"),
-                (p.hdr == 2, "hdrvk"),
-            ] {
-                if on && !layers.contains(key) {
-                    ui.colored_label(
-                        Color32::YELLOW,
-                        format!("Kein passendes Layer-Manifest gefunden · {key}"),
-                    );
-                }
-            }
+        if current {
+            return;
         }
-        if matches!(p.fg, 6 | 7) {
-            let dll = format!("{}.dll", profile::PROXY[p.proxy]);
-            if !inv.mods.contains(&dll) {
-                missing.push(dll)
-            }
+        let external = p.fg >= 3 || p.hdr == 2 || p.nvk || p.nr;
+        // The confirmation belongs to exactly this profile and these files.
+        let mut subject = outlook.steps.clone();
+        subject.push(serde_json::to_string(p).unwrap_or_default());
+        if *confirmed != subject {
+            *ack = false;
+            *confirmed = subject
         }
-        card(ui, |ui| {
-            ui.strong("Startvorschau");
-            ui.monospace(plan.preview());
-            ui.weak("Angeforderte Optionen. Wirkungsnachweis im Spiel mit Indikator oder Log.");
-            if !missing.is_empty() {
-                ui.colored_label(
-                    Color32::LIGHT_RED,
-                    format!("Fehlt · {}", missing.join(", ")),
-                );
-                return;
-            }
-            if !can_save || prior != *p {
-                ui.weak("Zum Übernehmen oben die Voraussetzungen bestätigen.");
-                return;
-            }
-            if ui.button("Startoptionen kopieren").clicked() {
-                ui.ctx().copy_text(plan.preview())
-            }
-            if !self.versions.matches() {
-                ui.colored_label(
-                    Color32::YELLOW,
-                    "Zuerst die vorgemerkten DLLs im Katalog anwenden.",
-                );
-                return;
-            }
-            if editor.book.selected != editor.name
-                || editor.book.profiles.get(&editor.name) != Some(p)
-                || !book::file(&self.root, &g.root).exists()
-            {
-                ui.label("Für den Profilstarter zuerst speichern.");
-                return;
-            }
-            if let Some(id) = g.steam {
-                if let Ok(exe) = std::env::current_exe() {
-                    let quoted = exe.to_string_lossy().replace('\'', "'\"'\"'");
-                    let cmd = format!("'{quoted}' --run {} %command%", profile::id(&g.root));
-                    ui.label("Einmal in Steam unter Eigenschaften → Startoptionen eintragen. Weitere Profilwechsel übernimmt der Starter.");
-                    ui.monospace(&cmd);
-                    if ui.button("Profilstarter kopieren").clicked() {
-                        ui.ctx().copy_text(cmd)
-                    }
-                }
-                if ui
-                    .button("In Steam starten")
-                    .on_hover_text("Steam verwendet die dort gespeicherten Startoptionen")
-                    .clicked()
-                    && let Err(e) = Command::new("steam")
-                        .args(["-applaunch", &id.to_string()])
-                        .spawn()
-                {
-                    self.message = e.to_string()
-                }
-            } else {
-                ui.weak("Für andere Launcher die Startoptionen in deren Umgebung übernehmen. Direktstart verwendet bei EXE-Dateien umu-run.");
-                if ui.button("Programm auswählen und starten …").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_directory(&g.root)
-                        .pick_file()
-                        .and_then(|p| p.canonicalize().ok())
-                {
-                    let result = (|| -> anyhow::Result<()> {
-                        anyhow::ensure!(
-                            path.starts_with(&g.root),
-                            "Programm außerhalb des Spielordners"
-                        );
-                        let mut cmd = Command::new(std::env::current_exe()?);
-                        cmd.arg("--run")
-                            .arg(profile::id(&g.root))
-                            .current_dir(path.parent().unwrap());
-                        if path
-                            .extension()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
-                        {
-                            cmd.arg("umu-run");
-                            if let Some(pref) = &g.prefix {
-                                cmd.env("WINEPREFIX", pref);
-                            }
-                        }
-                        cmd.arg(path).spawn()?;
-                        Ok(())
-                    })();
-                    if let Err(e) = result {
-                        self.message = e.to_string()
-                    }
-                }
-            }
-        });
+        if external || !outlook.steps.is_empty() {
+            ui.checkbox(
+                ack,
+                if external {
+                    "Spiel beendet, Offline-Titel ohne Anti-Cheat, externe Komponenten geprüft, kein zweites FG"
+                } else {
+                    "Spiel beendet, Offline-Titel ohne Anti-Cheat, Quelle der DLLs geprüft"
+                },
+            );
+        } else {
+            *ack = true
+        }
+        if name.is_empty() {
+            ui.label("Zuerst oben einen Namen eintragen.");
+        }
+        if ui
+            .add_enabled(*ack && !name.is_empty(), egui::Button::new("Aktivieren"))
+            .clicked()
+        {
+            *request = Some(Request::Activate)
+        }
+    });
+}
+fn start_card(ui: &mut Ui, g: &Game, preview: &str, current: bool) -> anyhow::Result<()> {
+    ui.strong("Spiel starten");
+    ui.monospace(preview);
+    ui.weak("Angeforderte Optionen. Wirkungsnachweis im Spiel mit Indikator oder Log.");
+    if !current {
+        ui.label("Zum Starten mit diesem Profil zuerst „Aktivieren“ wählen.");
+        return Ok(());
     }
+    if ui
+        .button("Startoptionen kopieren")
+        .on_hover_text("Feste Zeile ohne Prüfung der Dateien. Ein Profilwechsel ändert sie nicht.")
+        .clicked()
+    {
+        ui.ctx().copy_text(preview.into())
+    }
+    if let Some(id) = g.steam {
+        let exe = std::env::current_exe()?;
+        let quoted = exe.to_string_lossy().replace('\'', "'\"'\"'");
+        let cmd = format!("'{quoted}' --run {} %command%", profile::id(&g.root));
+        ui.label("Einmal in Steam unter Eigenschaften → Startoptionen eintragen. Weitere Profilwechsel übernimmt der Starter.");
+        ui.monospace(&cmd);
+        if ui.button("Profilstarter kopieren").clicked() {
+            ui.ctx().copy_text(cmd)
+        }
+        if ui
+            .button("In Steam starten")
+            .on_hover_text("Steam verwendet die dort gespeicherten Startoptionen")
+            .clicked()
+        {
+            Command::new("steam")
+                .args(["-applaunch", &id.to_string()])
+                .spawn()
+                .map_err(|e| anyhow::anyhow!("Steam ließ sich nicht starten ({e})"))?;
+        }
+        return Ok(());
+    }
+    ui.weak("Für andere Launcher die Startoptionen in deren Umgebung übernehmen. Direktstart verwendet bei EXE-Dateien umu-run.");
+    if ui.button("Programm auswählen und starten …").clicked()
+        && let Some(path) = rfd::FileDialog::new()
+            .set_directory(&g.root)
+            .pick_file()
+            .and_then(|p| p.canonicalize().ok())
+    {
+        anyhow::ensure!(
+            path.starts_with(&g.root),
+            "Programm außerhalb des Spielordners"
+        );
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.arg("--run")
+            .arg(profile::id(&g.root))
+            .current_dir(path.parent().unwrap());
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+        {
+            cmd.arg("umu-run");
+            if let Some(pref) = &g.prefix {
+                cmd.env("WINEPREFIX", pref);
+            }
+        }
+        cmd.arg(path).spawn()?;
+    }
+    Ok(())
 }

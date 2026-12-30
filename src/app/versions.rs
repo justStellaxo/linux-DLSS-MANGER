@@ -1,42 +1,48 @@
 use super::*;
 use crate::{
+    activation::{self, Installed},
     catalog::{self, Item, LABELS},
-    swap::{self, Change},
+    swap::{self, History},
 };
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default)]
 pub(super) struct Versions {
-    all: Vec<Item>,
+    pub all: Vec<Item>,
     tags: Vec<String>,
     tag: String,
-    installed: Vec<(PathBuf, Result<Item, String>)>,
+    pub installed: Installed,
+    /// Backup journals as of the last scan or operation.
+    pub history: History,
     pub picks: BTreeMap<PathBuf, String>,
-    ack: bool,
-    busy: bool,
-    restore: Option<PathBuf>,
+    pub busy: bool,
+    /// Set while files change, so the window stays open until that is done.
+    pub writing: bool,
+    restore: Option<(PathBuf, bool)>,
 }
 impl Versions {
     pub fn new(root: &Path) -> Self {
         Self {
             all: catalog::items(root),
             tags: storage::load(&root.join("releases.json")).unwrap_or_default(),
+            history: swap::snapshots(root),
             ..Default::default()
         }
     }
     pub fn reset(&mut self) {
         self.installed.clear();
         self.picks.clear();
-        self.ack = false;
         self.restore = None
     }
-    pub fn inspected(&mut self, data: Vec<(PathBuf, Result<Item, String>)>) {
-        self.installed = data
+    pub fn inspected(&mut self, root: &Path, data: Installed) {
+        self.installed = data;
+        self.history = swap::snapshots(root)
     }
     pub fn done(&mut self, root: &Path) {
         self.all = catalog::items(root);
+        self.history = swap::snapshots(root);
         self.busy = false;
-        self.ack = false;
+        self.writing = false;
         self.restore = None;
         self.tags = storage::load(&root.join("releases.json")).unwrap_or_default();
     }
@@ -51,8 +57,22 @@ impl Manager {
         self.message.clear();
         let data = self.root.clone();
         self.work(ui, move || {
-            Event::Operation(job(&data).unwrap_or_else(|e| format!("Fehler · {e:#}")))
+            // A panic must not leave the window waiting for this task forever.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&data)));
+            Event::Operation(match result {
+                Ok(r) => r.map_err(|e| format!("Fehler · {e:#}")),
+                Err(_) => Err("Unerwarteter Programmfehler. Unter „Sicherungen“ prüfen, ob ein Vorgang offen ist.".into()),
+            })
         });
+    }
+    /// For tasks that change game files or journals.
+    pub(super) fn write_task(
+        &mut self,
+        ui: &Ui,
+        job: impl FnOnce(&Path) -> anyhow::Result<String> + Send + 'static,
+    ) {
+        self.task(ui, job);
+        self.versions.writing = true;
     }
     pub(super) fn catalog_page(&mut self, ui: &mut Ui) {
         if self.versions.busy {
@@ -146,12 +166,10 @@ impl Manager {
             if ui.button("Verwaiste Auswahl entfernen").clicked() {
                 v.picks
                     .retain(|p, _| v.installed.iter().any(|(k, _)| k == p));
-                v.ack = false;
             }
             return;
         }
-        let mut changes = Vec::new();
-        let mut unresolved = false;
+        ui.label("Für jede Datei festlegen, welche Version das Profil verwendet. Getauscht wird erst beim Aktivieren des Profils.");
         for (p, item) in &v.installed {
             ui.push_id(p, |ui| {
                 card(ui, |ui| {
@@ -164,21 +182,25 @@ impl Manager {
                     let before = match item {
                         Ok(i) => i,
                         Err(e) => {
-                            if v.picks.get(p).is_some_and(|s| !s.is_empty()) {
-                                unresolved = true;
-                                if ui.button("Auswahl entfernen").clicked() {
-                                    v.picks.remove(p);
-                                }
+                            if v.picks.get(p).is_some_and(|s| !s.is_empty())
+                                && ui.button("Auswahl entfernen").clicked()
+                            {
+                                v.picks.remove(p);
                             }
                             ui.colored_label(Color32::LIGHT_RED, e);
                             return;
                         }
                     };
                     let pick = v.picks.entry(p.clone()).or_default();
-                    let previous = pick.clone();
+                    let original = swap::original(&v.history, &game.root, p, &before.sha);
                     ui.label(format!(
                         "{}    ·    installiert {}",
-                        LABELS[before.kind], before.version
+                        LABELS[before.kind],
+                        if original == before.sha {
+                            format!("{} (Original)", before.version)
+                        } else {
+                            format!("{} (getauscht)", before.version)
+                        }
                     ))
                     .on_hover_text(&before.sha);
                     let candidates: Vec<_> =
@@ -193,7 +215,7 @@ impl Manager {
                             if pick == &before.sha {
                                 "Installierte Version fixiert".into()
                             } else if pick.is_empty() {
-                                "Unverändert".into()
+                                "Original des Spiels".into()
                             } else {
                                 "Version fehlt".into()
                             }
@@ -202,7 +224,7 @@ impl Manager {
                         .width(300.)
                         .selected_text(current)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(pick, String::new(), "Unverändert");
+                            ui.selectable_value(pick, String::new(), "Original des Spiels");
                             if !candidates.iter().any(|i| i.sha == before.sha) {
                                 ui.selectable_value(
                                     pick,
@@ -218,24 +240,10 @@ impl Manager {
                         && pick != &before.sha
                         && !candidates.iter().any(|i| i.sha == *pick)
                     {
-                        unresolved = true;
                         ui.colored_label(
                             Color32::YELLOW,
                             "Gewünschte Version zuerst herunterladen oder importieren.",
                         );
-                    }
-                    if previous != *pick {
-                        v.ack = false
-                    }
-                    if let Some(after) = candidates
-                        .into_iter()
-                        .find(|i| i.sha == *pick && i.sha != before.sha)
-                    {
-                        changes.push(Change {
-                            path: p.clone(),
-                            before: before.clone(),
-                            after: after.clone(),
-                        });
                     }
                 })
             });
@@ -243,38 +251,11 @@ impl Manager {
         if inv.incomplete || !inv.protected.is_empty() {
             ui.colored_label(
                 Color32::LIGHT_RED,
-                "Schutzmerkmale oder unvollständiger Scan. Wechsel gesperrt.",
+                "Schutzmerkmale oder unvollständiger Scan. Wechsel gesperrt, nur die Rückkehr zum Original ist möglich.",
             );
-            return;
         }
-        if unresolved {
-            return;
-        }
-        if self.editor.draft.runtime != 0 && !changes.is_empty() {
-            ui.colored_label(
-                Color32::YELLOW,
-                "Vor dem Wechsel im Profil die Quelle auf lokale Spieldateien setzen.",
-            );
-            return;
-        }
-        if !changes.is_empty() {
-            ui.checkbox(
-                &mut v.ack,
-                "Spiel beendet, Offline-Titel ohne Anti-Cheat, Quelle geprüft",
-            );
-            if ui
-                .add_enabled(
-                    v.ack,
-                    egui::Button::new(format!("{} Dateien sichern und wechseln", changes.len())),
-                )
-                .clicked()
-            {
-                self.task(ui, move |data| {
-                    let guard = swap::lock(data)?;
-                    swap::apply(&guard, data, &game.root, &changes)?;
-                    Ok(format!("{} DLLs gewechselt und gesichert", changes.len()))
-                });
-            }
+        if ui.button("Weiter zum Profil").clicked() {
+            self.page = 3
         }
     }
     pub(super) fn backups_page(&mut self, ui: &mut Ui) {
@@ -294,23 +275,71 @@ impl Manager {
                 ));
                 ui.monospace(s.game.display().to_string());
                 ui.label(s.files());
-                if !self.versions.busy && s.state != "Wiederhergestellt" {
-                    if self.versions.restore.as_ref() == Some(&dir) {
-                        ui.label(
-                            "Spiel beendet? Dateien auf den Stand vor diesem Wechsel zurücksetzen?",
-                        );
-                        ui.horizontal(|ui| {
-                            if ui.button("Wiederherstellen").clicked() {
-                                self.task(ui, move |data| swap::restore(data, &dir))
-                            }
-                            if ui.button("Abbrechen").clicked() {
-                                self.versions.restore = None;
-                            }
-                        });
-                    } else if ui.button("Rückkehr prüfen").clicked() {
-                        self.versions.restore = Some(dir)
-                    }
+                if !s.note.is_empty() {
+                    ui.weak(&s.note);
                 }
+                let gone = s.live() && !s.game.is_dir();
+                if s.open() {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        "Unterbrochener Vorgang. Der Profilstarter hält dieses Spiel an, bis er wiederhergestellt oder abgeschlossen ist.",
+                    );
+                } else if gone {
+                    ui.colored_label(Color32::YELLOW, "Spielordner nicht erreichbar.");
+                }
+                if self.versions.busy || !s.live() {
+                    return;
+                }
+                let asked = self
+                    .versions
+                    .restore
+                    .as_ref()
+                    .filter(|(d, _)| *d == dir)
+                    .map(|(_, accept)| *accept);
+                match asked {
+                    Some(false) => {
+                        ui.label("Spiel beendet? Dateien, die noch die gewechselte Version enthalten, werden auf den Stand vor diesem Wechsel zurückgesetzt. Inzwischen geänderte Dateien, etwa nach einem Spielupdate, bleiben unverändert und werden danach genannt.");
+                    }
+                    Some(true) => {
+                        ui.label("Alle Spieldateien so lassen, wie sie jetzt sind, und den Vorgang abschließen? Danach startet das Spiel wieder. Die gesicherten Dateien bleiben im Datenordner. Fehlt der Spielordner nur, weil ein Laufwerk nicht eingehängt ist, zuerst das Laufwerk einhängen.");
+                    }
+                    None => {}
+                }
+                ui.horizontal_wrapped(|ui| match asked {
+                    Some(accept) => {
+                        let label = if accept {
+                            "Stand übernehmen und abschließen"
+                        } else {
+                            "Wiederherstellen"
+                        };
+                        if ui.button(label).clicked() {
+                            let game = s.game.clone();
+                            self.write_task(ui, move |data| {
+                                let mut text = if accept {
+                                    swap::accept(data, &dir)?
+                                } else {
+                                    swap::restore(data, &dir)?
+                                };
+                                if let Some(hint) = activation::mismatch(data, &game) {
+                                    text += &format!("\n{hint}")
+                                }
+                                Ok(text)
+                            })
+                        }
+                        if ui.button("Abbrechen").clicked() {
+                            self.versions.restore = None;
+                        }
+                    }
+                    None => {
+                        if !gone && ui.button("Wiederherstellen …").clicked() {
+                            self.versions.restore = Some((dir.clone(), false))
+                        }
+                        if (s.open() || gone) && ui.button("Aktuellen Stand übernehmen …").clicked()
+                        {
+                            self.versions.restore = Some((dir, true))
+                        }
+                    }
+                });
             });
         }
     }
@@ -324,8 +353,7 @@ impl Versions {
             .collect()
     }
     pub fn set_picks(&mut self, p: BTreeMap<PathBuf, String>) {
-        self.picks = p;
-        self.ack = false
+        self.picks = p
     }
     pub fn matches(&self) -> bool {
         self.pinned().iter().all(|(p, sha)| {

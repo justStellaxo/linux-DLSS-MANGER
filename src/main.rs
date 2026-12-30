@@ -8,6 +8,8 @@ mod runtime;
 mod storage;
 mod swap;
 mod system;
+#[cfg(test)]
+mod testpe;
 
 fn main() -> eframe::Result {
     if std::env::args_os().nth(1).is_some_and(|f| f == "--version") {

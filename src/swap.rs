@@ -6,11 +6,21 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
+
+/// Backups are being written, no game file has been touched yet.
+const PREPARING: &str = "Vorbereitung";
+const SWITCHING: &str = "Wechsel läuft";
+const RESTORING: &str = "Wiederherstellung läuft";
+const APPLIED: &str = "Angewendet";
+const RESTORED: &str = "Wiederhergestellt";
+const CLOSED: &str = "Abgeschlossen";
 
 #[derive(Clone, Debug)]
 pub struct Change {
@@ -23,12 +33,18 @@ struct Row {
     relative: PathBuf,
     old: String,
     new: String,
+    /// No longer ours: replaced by a game update, missing, or given up by the user.
+    #[serde(default)]
+    closed: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub game: PathBuf,
     pub state: String,
     rows: Vec<Row>,
+    /// What the last restore or close left as it was.
+    #[serde(default)]
+    pub note: String,
 }
 impl Snapshot {
     pub fn files(&self) -> String {
@@ -38,8 +54,21 @@ impl Snapshot {
             .collect::<Vec<_>>()
             .join("\n")
     }
+    /// Interrupted. The game may hold a mix of old and new files.
+    pub fn open(&self) -> bool {
+        self.state.contains("läuft")
+    }
+    /// The swap still counts, so its backup is needed to get back.
+    pub fn live(&self) -> bool {
+        self.open() || self.state == APPLIED
+    }
+    fn live_rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|r| self.live() && !r.closed)
+    }
 }
-pub fn snapshots(data: &Path) -> Vec<(PathBuf, Snapshot)> {
+pub type History = Vec<(PathBuf, Snapshot)>;
+/// Newest first.
+pub fn snapshots(data: &Path) -> History {
     let mut list: Vec<_> = entries(&data.join("backups"))
         .filter_map(|dir| {
             let s = storage::load(&dir.join("journal.json")).ok()?;
@@ -48,6 +77,34 @@ pub fn snapshots(data: &Path) -> Vec<(PathBuf, Snapshot)> {
         .collect();
     list.sort_by(|a, b| b.0.cmp(&a.0));
     list
+}
+/// Follows our own swaps back to the version the game had before them.
+pub fn original(history: &History, game: &Path, path: &Path, current: &str) -> String {
+    let mut sha = current.to_owned();
+    for (_, s) in history.iter().filter(|(_, s)| s.game == game) {
+        for row in s.live_rows() {
+            if row.new == sha && game.join(&row.relative) == path {
+                sha = row.old.clone();
+                break;
+            }
+        }
+    }
+    sha
+}
+/// Files that currently hold a version put there by the manager.
+pub fn swapped(history: &History, game: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = history
+        .iter()
+        .filter(|(_, s)| s.game == game)
+        .flat_map(|(_, s)| s.live_rows().map(|r| game.join(&r.relative)))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths.retain(|p| digest(p).is_ok_and(|sha| original(history, game, p, &sha) != sha));
+    paths
+}
+fn digest(p: &Path) -> Result<String> {
+    Ok(hash(&catalog::limited(fs::File::open(p)?)?))
 }
 fn validate(game: &Path, p: &Path) -> Result<()> {
     ensure!(
@@ -61,20 +118,56 @@ fn validate(game: &Path, p: &Path) -> Result<()> {
     let m = p.symlink_metadata()?;
     ensure!(
         m.is_file() && m.nlink() == 1 && !m.permissions().readonly(),
-        "Keine einzeln beschreibbare Datei"
+        "{} ist schreibgeschützt oder mehrfach verknüpft",
+        p.display()
     );
     Ok(())
 }
-fn lock(data: &Path, game: &Path) -> Result<fs::File> {
-    let f = fs::File::create(data.join("operation.lock"))?;
-    f.try_lock().context("Eine Änderung läuft bereits")?;
+
+fn lock_file(data: &Path) -> Result<fs::File> {
+    Ok(fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join("operation.lock"))?)
+}
+/// Held while files, journals or the active profile change.
+pub struct Guard(#[allow(dead_code)] fs::File);
+pub fn lock(data: &Path) -> Result<Guard> {
+    let f = lock_file(data)?;
+    f.try_lock()
+        .context("Eine andere Änderung oder ein Spielstart läuft gerade. Kurz warten.")?;
+    Ok(Guard(f))
+}
+/// For the profile launcher. Waits briefly for a running swap; released by `exec`.
+pub fn start_lock(data: &Path, wait: Duration) -> Result<Option<Guard>> {
+    let Ok(f) = lock_file(data) else {
+        return Ok(None);
+    };
+    let start = Instant::now();
+    while let Err(e) = f.try_lock_shared() {
+        match e {
+            // Without lock support a swap could not have started either.
+            fs::TryLockError::Error(_) => return Ok(None),
+            fs::TryLockError::WouldBlock if start.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            fs::TryLockError::WouldBlock => {
+                bail!("Der DLSS Manager wechselt gerade DLLs. Danach erneut starten.")
+            }
+        }
+    }
+    Ok(Some(Guard(f)))
+}
+/// Fails while the game or another program uses files in the game folder.
+fn idle(data: &Path, game: &Path) -> Result<()> {
     ensure!(
         game.canonicalize()? == game && !data.canonicalize()?.starts_with(game),
         "Ungültiger Spielordner"
     );
     ensure!(
         !crate::runtime::active(game),
-        "Geladene Spieldateien gefunden. Spiel schließen."
+        "Das Spiel läuft noch. Spiel beenden und erneut versuchen."
     );
     for proc in entries(Path::new("/proc")) {
         if !proc
@@ -92,12 +185,54 @@ fn lock(data: &Path, game: &Path) -> Result<fs::File> {
             || entries(&proc.join("fd"))
                 .any(|fd| fs::read_link(fd).is_ok_and(|p| p.starts_with(game)))
         {
-            bail!("Spielordner wird verwendet. Spiel und offene Dateien schließen.")
+            let name = fs::read_to_string(proc.join("comm")).unwrap_or_default();
+            bail!(
+                "Der Spielordner wird verwendet ({}). Spiel und offene Dateien schließen.",
+                name.trim()
+            )
         }
     }
-    Ok(f)
+    Ok(())
 }
+
+fn free(path: &Path) -> Result<u64> {
+    #[cfg(test)]
+    if let Some(bytes) = hooks::FREE.get() {
+        return Ok(bytes);
+    }
+    let s = rustix::fs::statvfs(path)?;
+    Ok(s.f_bavail.saturating_mul(s.f_frsize))
+}
+/// Checks all needs together, because game and data folder often share a disk.
+fn ensure_space(needs: &[(&Path, u64)]) -> Result<()> {
+    let mut disks: BTreeMap<u64, (&Path, u64)> = BTreeMap::new();
+    for (path, bytes) in needs {
+        disks.entry(path.metadata()?.dev()).or_insert((path, 0)).1 += bytes;
+    }
+    for (path, bytes) in disks.into_values() {
+        let available = free(path)?;
+        let mib = |n: u64| n.div_ceil(1 << 20);
+        ensure!(
+            available >= bytes,
+            "Zu wenig freier Speicher bei {}: {} MiB nötig, {} MiB frei. Es wurde nichts geändert.",
+            path.display(),
+            mib(bytes),
+            available >> 20
+        );
+    }
+    Ok(())
+}
+/// Every replacement needs room for one temporary copy plus lasting growth.
+fn replace_need(sizes: impl Iterator<Item = (u64, u64)>) -> u64 {
+    let (temporary, growth) = sizes.fold((0, 0), |(t, g), (from, to)| {
+        (to.max(from).max(t), g + to.saturating_sub(from))
+    });
+    temporary + growth
+}
+
 fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    hooks::write()?;
     let dir = path.parent().context("Ordner fehlt")?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
@@ -113,78 +248,229 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 fn check(game: &Path, p: &Path, sha: &str) -> Result<()> {
     validate(game, p)?;
     ensure!(
-        hash(&catalog::limited(fs::File::open(p)?)?) == sha,
+        digest(p)? == sha,
         "{} hat sich geändert. Vorgang abgebrochen.",
         p.display()
     );
     Ok(())
 }
-fn restore_inner(dir: &Path, s: &mut Snapshot) -> Result<()> {
-    let mut todo = vec![];
-    for (n, row) in s.rows.iter().enumerate() {
-        ensure!(
-            row.relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_))),
-            "Ungültiger Sicherungspfad"
-        );
-        let p = s.game.join(&row.relative);
-        validate(&s.game, &p)?;
-        let current = hash(&catalog::limited(fs::File::open(&p)?)?);
-        if current == row.old {
-            continue;
-        }
-        ensure!(
-            current == row.new,
-            "Spielupdate oder fremde Änderung an {}. Wiederherstellung gestoppt.",
-            p.display()
-        );
-        let b = catalog::limited(fs::File::open(dir.join(format!("{n}.bak")))?)?;
-        ensure!(hash(&b) == row.old, "Sicherung beschädigt");
-        catalog::inspect(component(&p).unwrap(), &b)?;
-        todo.push((p, b, row));
-    }
-    s.state = "Wiederherstellung läuft".into();
-    storage::save(&dir.join("journal.json"), s)?;
-    for (p, b, row) in todo {
-        check(&s.game, &p, &row.new)?;
-        atomic(&p, &b)?;
-        check(&s.game, &p, &row.old)?;
-    }
-    s.state = "Wiederhergestellt".into();
-    storage::save(&dir.join("journal.json"), s)
+fn verified(path: &Path, kind: usize, sha: &str) -> Result<Vec<u8>> {
+    let b = catalog::limited(fs::File::open(path)?)?;
+    ensure!(hash(&b) == sha, "Prüfsumme stimmt nicht");
+    catalog::inspect(kind, &b)?;
+    Ok(b)
 }
-pub fn restore(data: &Path, dir: &Path) -> Result<String> {
+/// Verified content of a version from the catalog or, if missing there, from any backup.
+fn content(data: &Path, history: &History, kind: usize, sha: &str) -> Result<Vec<u8>> {
+    let stored = data.join("catalog").join(sha).join(library::NAMES[kind]);
+    if let Ok(b) = verified(&stored, kind, sha) {
+        return Ok(b);
+    }
+    for (dir, s) in history {
+        for (n, _) in s.rows.iter().enumerate().filter(|(_, r)| r.old == sha) {
+            if let Ok(b) = verified(&dir.join(format!("{n}.bak")), kind, sha) {
+                return Ok(b);
+            }
+        }
+    }
+    bail!(
+        "Die Version {} fehlt oder ist beschädigt. Im Katalog neu laden oder die Spieldateien im Launcher prüfen lassen.",
+        &sha[..sha.len().min(8)]
+    )
+}
+fn target(game: &Path, row: &Row) -> Result<PathBuf> {
+    ensure!(
+        row.relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+            && component(&row.relative).is_some(),
+        "Ungültiger Sicherungspfad"
+    );
+    Ok(game.join(&row.relative))
+}
+enum Found {
+    Old,
+    New,
+    Unreadable(String),
+    Foreign(&'static str),
+}
+fn found(game: &Path, row: &Row) -> Result<Found> {
+    let p = target(game, row)?;
+    let meta = match p.symlink_metadata() {
+        Err(e) if matches!(e.raw_os_error(), Some(2 | 20)) => {
+            return Ok(Found::Foreign("fehlt im Spielordner"));
+        }
+        m => m?,
+    };
+    if !meta.is_file() {
+        return Ok(Found::Foreign("ist keine normale Datei"));
+    }
+    let sha = match digest(&p) {
+        Ok(sha) => sha,
+        Err(e) => return Ok(Found::Unreadable(format!("ist nicht lesbar ({e})"))),
+    };
+    Ok(if sha == row.old {
+        Found::Old
+    } else if sha == row.new {
+        Found::New
+    } else {
+        Found::Foreign("wurde durch ein Spielupdate oder ein anderes Programm geändert")
+    })
+}
+/// Resets every file that still holds our version. Returns how many and what stays as it is.
+fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Vec<String>)> {
+    let history = snapshots(data);
+    let (mut todo, mut foreign, mut kept) = (vec![], vec![], vec![]);
+    for (n, row) in s.rows.iter().enumerate().filter(|(_, r)| !r.closed) {
+        match found(&s.game, row)? {
+            Found::Old => {}
+            Found::Unreadable(why) => bail!("{} {why}", row.relative.display()),
+            Found::Foreign(why) => {
+                kept.push(format!("{} {why}", row.relative.display()));
+                foreign.push(n);
+            }
+            Found::New => {
+                let p = target(&s.game, row)?;
+                validate(&s.game, &p)?;
+                let kind = component(&p).unwrap();
+                let bytes = verified(&dir.join(format!("{n}.bak")), kind, &row.old)
+                    .or_else(|_| content(data, &history, kind, &row.old))
+                    .with_context(|| format!("Sicherung für {} unbrauchbar", p.display()))?;
+                todo.push((p, bytes, row.clone()));
+            }
+        }
+    }
+    if !todo.is_empty() {
+        let sizes = todo
+            .iter()
+            .map(|(p, b, _)| Ok((p.metadata()?.len(), b.len() as u64)))
+            .collect::<Result<Vec<_>>>()?;
+        ensure_space(&[(&s.game, replace_need(sizes.into_iter()))])?;
+    }
+    let journal = dir.join("journal.json");
+    s.state = RESTORING.into();
+    storage::save(&journal, s)?;
+    for (p, bytes, row) in &todo {
+        check(&s.game, p, &row.new)?;
+        atomic(p, bytes)?;
+        check(&s.game, p, &row.old)?;
+    }
+    for n in foreign {
+        s.rows[n].closed = true
+    }
+    s.note = kept.join("\n");
+    s.state = RESTORED.into();
+    storage::save(&journal, s)?;
+    Ok((todo.len(), kept))
+}
+fn load(data: &Path, dir: &Path) -> Result<Snapshot> {
     ensure!(
         dir.canonicalize()?.parent() == Some(data.join("backups").canonicalize()?.as_path()),
         "Ungültige Sicherung"
     );
-    let mut s: Snapshot = storage::load(&dir.join("journal.json"))?;
-    let _lock = lock(data, &s.game)?;
-    ensure!(
-        s.state != "Wiederhergestellt",
-        "Sicherung bereits angewendet"
-    );
-    restore_inner(dir, &mut s)?;
-    Ok("Vorheriger Stand wiederhergestellt".into())
+    storage::load(&dir.join("journal.json"))
 }
-pub fn apply(data: &Path, game: &Path, changes: &[Change]) -> Result<String> {
-    let _lock = lock(data, game)?;
-    let inv = library::inventory(game);
+pub fn restore(data: &Path, dir: &Path) -> Result<String> {
+    let _guard = lock(data)?;
+    let mut s = load(data, dir)?;
+    ensure!(s.live(), "Diese Sicherung ist bereits abgeschlossen");
     ensure!(
-        !inv.incomplete && inv.protected.is_empty(),
+        s.game.is_dir(),
+        "Der Spielordner {} ist nicht erreichbar. Laufwerk einhängen. Ist das Spiel deinstalliert, „Aktuellen Stand übernehmen“ wählen.",
+        s.game.display()
+    );
+    idle(data, &s.game)?;
+    if let Some((newer, _)) = snapshots(data).iter().find(|(d, other)| {
+        d.file_name() > dir.file_name()
+            && other.game == s.game
+            && other
+                .live_rows()
+                .any(|r| s.live_rows().any(|own| own.relative == r.relative))
+    }) {
+        bail!(
+            "Diese Dateien wurden später noch einmal gewechselt. Zuerst die neuere Sicherung {} UTC wiederherstellen.",
+            newer.file_name().unwrap_or_default().to_string_lossy()
+        )
+    }
+    let (count, kept) = restore_inner(data, dir, &mut s)?;
+    let mut text = match count {
+        0 => "Keine Datei musste zurückgesetzt werden.".into(),
+        1 => "1 Datei zurückgesetzt.".into(),
+        n => format!("{n} Dateien zurückgesetzt."),
+    };
+    if !kept.is_empty() {
+        text += &format!(" Unverändert gelassen:\n{}", kept.join("\n"));
+    }
+    Ok(text)
+}
+/// Ends an interrupted operation, or one whose game is gone, without touching a game file.
+pub fn accept(data: &Path, dir: &Path) -> Result<String> {
+    let _guard = lock(data)?;
+    let mut s = load(data, dir)?;
+    let gone = !s.game.is_dir();
+    ensure!(
+        s.open() || s.live() && gone,
+        "Dieser Vorgang ist nicht offen"
+    );
+    let mut kept = Vec::new();
+    for n in 0..s.rows.len() {
+        if s.rows[n].closed {
+            continue;
+        }
+        let state = match found(&s.game, &s.rows[n])? {
+            Found::Old => {
+                s.rows[n].closed = true;
+                "hat den Stand vor dem Wechsel".into()
+            }
+            Found::Unreadable(why) => why,
+            // Stays restorable like after a completed swap.
+            Found::New => "hat die gewechselte Version".into(),
+            Found::Foreign(why) => {
+                s.rows[n].closed = true;
+                why.into()
+            }
+        };
+        kept.push(format!("{} {state}", s.rows[n].relative.display()));
+    }
+    s.state = if s.rows.iter().any(|r| !r.closed) {
+        APPLIED
+    } else {
+        CLOSED
+    }
+    .into();
+    s.note = kept.join("\n");
+    storage::save(&dir.join("journal.json"), &s)?;
+    Ok(format!(
+        "Vorgang abgeschlossen, keine Datei geändert.\n{}",
+        s.note
+    ))
+}
+/// Takes back a swap that has just been applied under the same guard.
+pub fn undo(_guard: &Guard, data: &Path, dir: &Path) -> Result<()> {
+    let mut s = load(data, dir)?;
+    restore_inner(data, dir, &mut s).map(|_| ())
+}
+/// Backs up and replaces the files. Returns the backup folder.
+pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Result<PathBuf> {
+    idle(data, game)?;
+    let history = snapshots(data);
+    let inv = library::inventory(game);
+    // Going back to the game's own files stays possible, like `restore`.
+    let back = changes
+        .iter()
+        .all(|c| original(&history, game, &c.path, &c.before.sha) == c.after.sha);
+    ensure!(
+        back || !inv.incomplete && inv.protected.is_empty(),
         "Schutzmerkmale oder unvollständiger Scan"
     );
     ensure!(!changes.is_empty(), "Keine Änderungen");
     ensure!(
-        !snapshots(data)
-            .iter()
-            .any(|(_, s)| s.game == game && s.state.contains("läuft")),
-        "Offene Sicherung zuerst wiederherstellen"
+        !history.iter().any(|(_, s)| s.game == game && s.open()),
+        "Ein früherer Wechsel wurde unterbrochen. Unter „Sicherungen“ wiederherstellen oder abschließen."
     );
     let mut rows = Vec::new();
     let mut payloads = Vec::new();
-    let mut total_bytes = 0_u64;
+    let mut total_bytes = 0;
     for change in changes {
         let p = &change.path;
         validate(game, p)?;
@@ -198,121 +484,102 @@ pub fn apply(data: &Path, game: &Path, changes: &[Change]) -> Result<String> {
             !rows.iter().any(|r: &Row| game.join(&r.relative) == *p),
             "Doppeltes Ziel"
         );
-        total_bytes += p.metadata()?.len() + change.after.path(data).metadata()?.len();
-        ensure!(
-            total_bytes <= 1024 * 1024 * 1024,
-            "Mehr als 1 GiB. Den Wechsel auf mehrere Gruppen aufteilen."
-        );
         let (old, before) = catalog::read(p)?;
-        let (new, after) = catalog::read(&change.after.path(data))?;
         ensure!(
-            before.sha == change.before.sha
-                && after.sha == change.after.sha
-                && before.sha != after.sha,
+            before.sha == change.before.sha && before.sha != change.after.sha,
             "Geänderte oder identische DLL. Neu prüfen."
+        );
+        let new = content(data, &history, change.after.kind, &change.after.sha)?;
+        total_bytes += old.len() + new.len();
+        ensure!(
+            total_bytes <= 1 << 30,
+            "Mehr als 1 GiB. Den Wechsel auf mehrere Gruppen aufteilen."
         );
         rows.push(Row {
             relative: p.strip_prefix(game)?.into(),
             old: before.sha,
-            new: after.sha,
+            new: change.after.sha.clone(),
+            closed: false,
         });
         payloads.push((old, new));
     }
+    let size = |b: &Vec<u8>| b.len() as u64;
+    // Backup, possible catalog copy, and some room for journals.
+    let copies = payloads.iter().map(|(old, _)| 2 * size(old)).sum::<u64>() + (1 << 20);
+    let game_need = replace_need(payloads.iter().map(|(old, new)| (size(old), size(new))));
+    ensure_space(&[(data, copies), (game, game_need)])?;
+
     let dir = data.join("backups").join(
         chrono::Utc::now()
             .format("%Y-%m-%d_%H-%M-%S_%f")
             .to_string(),
     );
-    fs::create_dir_all(&dir)?;
-    for (i, (b, _)) in payloads.iter().enumerate() {
-        let backup = dir.join(format!("{i}.bak"));
-        atomic(&backup, b)?;
-        ensure!(
-            hash(&catalog::limited(fs::File::open(&backup)?)?) == rows[i].old,
-            "Sicherung konnte nicht verifiziert werden"
-        );
-        let before = &changes[i].before;
-        if !before.path(data).exists() {
-            catalog::put(data, before.kind, b, "Spielinstallation")?;
-        }
-    }
+    let journal = dir.join("journal.json");
     let mut s = Snapshot {
         game: game.into(),
-        state: "Wechsel läuft".into(),
+        state: PREPARING.into(),
         rows,
+        note: String::new(),
     };
-    let journal = dir.join("journal.json");
-    storage::save(&journal, &s)?;
+    let prepared = (|| -> Result<()> {
+        storage::save(&journal, &s)?;
+        for (i, (old, _)) in payloads.iter().enumerate() {
+            let backup = dir.join(format!("{i}.bak"));
+            atomic(&backup, old)?;
+            ensure!(
+                digest(&backup)? == s.rows[i].old,
+                "Sicherung konnte nicht verifiziert werden"
+            );
+            let before = &changes[i].before;
+            if !before.path(data).exists() {
+                catalog::put(data, before.kind, old, "Spielinstallation")?;
+            }
+        }
+        s.state = SWITCHING.into();
+        storage::save(&journal, &s)
+    })();
+    if let Err(e) = prepared {
+        // Only copies made a moment ago; the game still has every original.
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e.context("Sicherung fehlgeschlagen, das Spiel ist unverändert"));
+    }
     let result = (|| -> Result<()> {
-        for (row, (_, new)) in s.rows.iter().zip(payloads) {
+        for (row, (_, new)) in s.rows.iter().zip(&payloads) {
             let path = game.join(&row.relative);
             check(game, &path, &row.old)?;
-            atomic(&path, &new)?;
+            atomic(&path, new)?;
             check(game, &path, &row.new)?;
         }
-        s.state = "Angewendet".into();
+        s.state = APPLIED.into();
         storage::save(&journal, &s)
     })();
     if let Err(e) = result {
-        restore_inner(&dir, &mut s)
-            .with_context(|| format!("Wechsel fehlgeschlagen ({e}). Sicherung prüfen"))?;
-        bail!("Änderung zurückgenommen · {e}")
+        restore_inner(data, &dir, &mut s).with_context(|| {
+            format!("Wechsel fehlgeschlagen ({e:#}). Unter „Sicherungen“ wiederherstellen")
+        })?;
+        bail!("Wechsel fehlgeschlagen und zurückgenommen · {e:#}")
     }
-    Ok(format!("{} DLLs gewechselt und gesichert", changes.len()))
+    Ok(dir)
 }
-#[test]
-fn rejects_symlink_and_outside() {
-    let t = tempfile::tempdir().unwrap();
-    let game = t.path().join("game");
-    fs::create_dir(&game).unwrap();
-    let p = t.path().join("nvngx_dlss.dll");
-    fs::write(&p, "x").unwrap();
-    let alias = game.join("nvngx_dlss.dll");
-    std::os::unix::fs::symlink(&p, &alias).unwrap();
-    assert!(validate(&game, &p).is_err());
-    assert!(validate(&game, &alias).is_err());
-}
-#[test]
-#[ignore = "Needs a directory with genuine NVIDIA SR, RR and FG DLLs. Never executes them."]
-fn real_dll_transaction() {
-    let source = PathBuf::from(std::env::var_os("DLSS_TEST_DLLS").unwrap());
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    let game = tmp.path().join("game");
-    fs::create_dir(&game).unwrap();
-    let mut changes = Vec::new();
-    for (kind, name) in library::NAMES.iter().enumerate() {
-        let path = game.join(name);
-        let (mut original, before) = catalog::read(&source.join(name)).unwrap();
-        println!("{name} {}", before.version);
-        assert!(catalog::inspect((kind + 1) % 3, &original).is_err());
-        fs::write(&path, &original).unwrap();
-        // Non-executable test fixture with distinct trailing data.
-        original.extend_from_slice(b"fixture");
-        let after = catalog::put(&data, kind, &original, "Test").unwrap();
-        changes.push(Change {
-            path,
-            before,
-            after,
-        })
+
+#[cfg(test)]
+mod hooks {
+    use std::cell::Cell;
+    thread_local! {
+        pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+        /// Writes that still succeed before the disk counts as full.
+        pub static WRITES: Cell<Option<usize>> = const { Cell::new(None) };
     }
-    fs::create_dir(game.join("BattlEye")).unwrap();
-    assert!(apply(&data, &game, &changes).is_err());
-    fs::remove_dir(game.join("BattlEye")).unwrap();
-    let mut wrong = changes[2].clone();
-    wrong.after = changes[0].after.clone();
-    assert!(apply(&data, &game, &[wrong]).is_err());
-    apply(&data, &game, &changes).unwrap();
-    let (dir, mut snapshot) = snapshots(&data).pop().unwrap();
-    assert_eq!(catalog::items(&data).len(), 6);
-    fs::write(&changes[1].path, b"update").unwrap();
-    assert!(restore(&data, &dir).is_err());
-    check(&game, &changes[0].path, &changes[0].after.sha).unwrap();
-    fs::copy(dir.join("1.bak"), &changes[1].path).unwrap();
-    snapshot.state = "Wechsel läuft".into();
-    storage::save(&dir.join("journal.json"), &snapshot).unwrap();
-    restore(&data, &dir).unwrap();
-    for c in changes {
-        check(&game, &c.path, &c.before.sha).unwrap()
+    pub fn write() -> std::io::Result<()> {
+        match WRITES.get() {
+            Some(0) => Err(std::io::ErrorKind::StorageFull.into()),
+            Some(n) => {
+                WRITES.set(Some(n - 1));
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 }
+#[cfg(test)]
+mod tests;

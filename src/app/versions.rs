@@ -269,7 +269,11 @@ impl Manager {
                 )
                 .clicked()
             {
-                self.task(ui, move |data| swap::apply(data, &game.root, &changes));
+                self.task(ui, move |data| {
+                    let guard = swap::lock(data)?;
+                    swap::apply(&guard, data, &game.root, &changes)?;
+                    Ok(format!("{} DLLs gewechselt und gesichert", changes.len()))
+                });
             }
         }
     }

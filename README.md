@@ -16,11 +16,12 @@ Das Paket mit Benutzerinstaller und Prüfsumme braucht glibc 2.28 oder neuer. Di
 
 ## Funktionsumfang
 
-- **Spiele** erkennt Steam-Bibliotheken und liest unterstützte Launcher-Dateien. Spielordner lassen sich manuell ergänzen.
-- **DLL-Katalog** lädt einzelne NVIDIA-Versionen oder importiert lokale DLLs und ZIP-Dateien. Super Resolution, Ray Reconstruction und Frame Generation werden getrennt geprüft und gesichert.
+- **Spiele** erkennt Steam-Bibliotheken und liest unterstützte Launcher-Dateien. Spielordner lassen sich manuell ergänzen. „Letzter Lauf“ zeigt, welche Einstellungen die Protokolle eines Spielstarts bestätigen.
+- **DLL-Katalog** lädt einzelne NVIDIA-Versionen oder importiert lokale DLLs und ZIP-Dateien. Er prüft die Signatur von NVIDIA. Super Resolution, Ray Reconstruction und Frame Generation lassen sich einzeln wechseln, Streamline nur als ganzer Satz.
 - **Profile** speichert Einstellungen pro Installation. Der Steam-Starter übernimmt das aktive Profil und prüft festgelegte Dateiversionen.
 - **Messungen** vergleicht MangoHud-Rohdaten. Eine gemessene Variante lässt sich erneut als Profil laden.
-- **System** zeigt PCI-Bindung, Kernelmodule, Vulkan-Layer und Hinweise zu alternativen Treibern und Tensor-Unlocks.
+- **System** zeigt PCI-Bindung, Kernelmodule, Vulkan-Layer und Hinweise zu alternativen Treibern.
+- **Unlocks** zeigt, welche Freischaltungen eine NVIDIA-Karte hat, und schreibt Skripte zum Einrichten und Zurücknehmen. Ausführen musst du sie selbst.
 - **Sicherungen** kann unterbrochene Wechsel zurücknehmen. Änderungen durch Spielupdates werden vor dem Überschreiben abgefangen.
 
 Die App ersetzt keine Treiber und installiert keine Mods. Smooth Motion, VFG, TrueHDR, OptiScaler und weitere Verfahren benötigen passende Hardware und Laufzeitkomponenten. Änderungen nur bei beendeten Offline-Spielen ohne Anti-Cheat vornehmen. Nur vertrauenswürdige DLLs verwenden.
@@ -29,7 +30,8 @@ Die App ersetzt keine Treiber und installiert keine Mods. Smooth Motion, VFG, Tr
 
 - [Arbeitsplan und Meilensteine](docs/arbeitsplan.md)
 - [Entwicklungsstand und offene Prüfungen](docs/status.md)
-- [Testanleitung und Abnahmematrix](docs/abnahme.md)
+- [Testanleitung für den ersten Test mit einer RTX-Karte](docs/testanleitung.md)
+- [Abnahmematrix für Version 1](docs/abnahme.md)
 - [Recherche und technische Quellen](docs/linux-rtx-recherche.de.md)
 
 Die Anwendung verwendet eframe, egui und wgpu. Der Python-Prototyp liegt als Referenz im Git-Verzeichnis `legacy/`. Sein Programmcode blieb unverändert. Sein Code und seine alten Tests sind vom Rust-Build getrennt.

@@ -184,3 +184,70 @@ fn manifest_search_is_quick() {
         println!("{}: {:?}", root.display(), start.elapsed() / 20);
     }
 }
+/// Gives a backup the name it would have had with a clock that is off by this many hours.
+fn clock(dir: &Path, hours: i64) -> PathBuf {
+    let time = chrono::Utc::now() + chrono::Duration::hours(hours);
+    let to = dir.with_file_name(time.format("%Y-%m-%d_%H-%M-%S_%f").to_string());
+    fs::rename(dir, &to).unwrap();
+    to
+}
+fn journal(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let file = dir.join("journal.json");
+    let mut v: serde_json::Value = storage::load(&file).unwrap();
+    edit(&mut v);
+    storage::save(&file, &v).unwrap()
+}
+#[test]
+fn swaps_keep_their_order_when_the_clock_is_set_back() {
+    let t = world();
+    let root = t.game("Spiele/Demo");
+    t.swap(&root, 0);
+    let first = clock(&swap::snapshots(&t.data)[0].0, 1);
+    t.swap(&root, 1);
+    let history = swap::snapshots(&t.data);
+    assert_eq!(history[1].0, first);
+    assert_eq!(swap::swapped(&history, &root), [root.join(NAME)]);
+    fails(
+        swap::restore(&t.data, &first),
+        "später noch einmal gewechselt",
+    );
+    t.back(&root).unwrap();
+    assert_eq!(version(&root), "3.7.0.0");
+    // The same way back by hand, one backup after the other.
+    t.swap(&root, 0);
+    let first = clock(&swap::snapshots(&t.data)[0].0, 1);
+    t.swap(&root, 1);
+    let second = swap::snapshots(&t.data)[0].0.clone();
+    swap::restore(&t.data, &second).unwrap();
+    swap::restore(&t.data, &first).unwrap();
+    assert_eq!(version(&root), "3.7.0.0");
+}
+#[test]
+fn backups_of_older_versions_stay_in_order() {
+    let t = world();
+    let root = t.game("Spiele/Demo");
+    let old = |hours| {
+        let dir = clock(&swap::snapshots(&t.data)[0].0, hours);
+        journal(&dir, |v| {
+            let v = v.as_object_mut().unwrap();
+            for key in ["order", "steam", "other"] {
+                v.remove(key);
+            }
+        });
+        dir
+    };
+    t.swap(&root, 0);
+    let first = old(-3);
+    t.swap(&root, 1);
+    let second = old(-2);
+    // This one lies between the others by its name.
+    t.swap(&root, 0);
+    let third = clock(&swap::snapshots(&t.data)[0].0, -5);
+    let dirs: Vec<_> = swap::snapshots(&t.data)
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect();
+    assert_eq!(dirs, [third, second, first]);
+    t.back(&root).unwrap();
+    assert_eq!(version(&root), "3.7.0.0");
+}

@@ -49,7 +49,7 @@ struct Row {
     #[serde(default)]
     settled: bool,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub game: PathBuf,
     pub state: String,
@@ -60,6 +60,10 @@ pub struct Snapshot {
     /// The user has removed the copies. The journal still tells which file is the original.
     #[serde(default)]
     pub removed: bool,
+    /// Grows with every swap, because the clock may be set back in between. Older versions wrote
+    /// none, their swaps came before and follow the time in the folder name.
+    #[serde(default)]
+    order: u64,
 }
 impl Snapshot {
     pub fn files(&self) -> String {
@@ -138,11 +142,11 @@ pub fn title(dir: &Path, all: &[PathBuf]) -> String {
 pub fn snapshots(data: &Path) -> History {
     let mut list: Vec<_> = entries(&data.join("backups"))
         .filter_map(|dir| {
-            let s = storage::load(&dir.join("journal.json")).ok()?;
+            let s: Snapshot = storage::load(&dir.join("journal.json")).ok()?;
             Some((dir, s))
         })
         .collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by(|a, b| (b.1.order, &b.0).cmp(&(a.1.order, &a.0)));
     settle(&mut list);
     list
 }
@@ -631,12 +635,15 @@ pub fn restore(data: &Path, dir: &Path) -> Result<String> {
         s.game.display()
     );
     idle(data, &s.game)?;
-    if let Some((newer, _)) = snapshots(data).iter().find(|(d, other)| {
-        d.file_name() > dir.file_name()
-            && other.live_rows().any(|r| {
-                let path = other.game.join(&r.relative);
-                s.live_rows().any(|own| s.game.join(&own.relative) == path)
-            })
+    let history = snapshots(data);
+    let mut newer = history
+        .iter()
+        .take_while(|(d, _)| d.file_name() != dir.file_name());
+    if let Some((newer, _)) = newer.find(|(_, other)| {
+        other.live_rows().any(|r| {
+            let path = other.game.join(&r.relative);
+            s.live_rows().any(|own| s.game.join(&own.relative) == path)
+        })
     }) {
         bail!(
             "Diese Dateien wurden später noch einmal gewechselt. Zuerst die neuere Sicherung „{}“ wiederherstellen.",
@@ -838,6 +845,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         rows,
         note: String::new(),
         removed: false,
+        order: history.iter().map(|(_, s)| s.order).max().unwrap_or(0) + 1,
     };
     let prepared = (|| -> Result<()> {
         storage::save(&journal, &s)?;

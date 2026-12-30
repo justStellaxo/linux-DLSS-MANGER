@@ -456,8 +456,7 @@ fn leftover_preparation_does_not_block() {
         game: t.game.clone(),
         state: PREPARING.into(),
         rows: vec![],
-        note: String::new(),
-        removed: false,
+        ..Default::default()
     };
     storage::save(&dir.join("journal.json"), &s).unwrap();
     t.apply(&t.changes).unwrap();

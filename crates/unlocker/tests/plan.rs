@@ -1,0 +1,478 @@
+mod common;
+
+use common::*;
+use gpu_unlocker::text::Lang;
+use gpu_unlocker::upstream::Proof;
+use gpu_unlocker::*;
+use std::process::Command;
+
+const OWN: &str = "/etc/default/grub.d/zz-gpu-unlock.cfg";
+
+fn request(action: Action, pci: &str) -> PlanRequest {
+    PlanRequest {
+        action,
+        target: PlanTarget::Unlock {
+            pci: pci.into(),
+            id: UnlockId::GpuUnlock,
+        },
+        source_dir: "/home/me/src".into(),
+    }
+}
+
+const ENABLE: Action = Action::Enable { trial: false };
+const DISABLE: Action = Action::Disable {
+    remove_packages: false,
+};
+
+fn enable(m: &Machine, pci: &str) -> Plan {
+    plan(&m.scan(), &request(ENABLE, pci)).unwrap()
+}
+
+fn lines(steps: &[Step]) -> Vec<String> {
+    steps
+        .iter()
+        .map(|s| {
+            s.command
+                .as_ref()
+                .map_or("by hand".into(), |c| c.argv.join(" "))
+        })
+        .collect()
+}
+
+fn written(steps: &[Step]) -> &str {
+    steps
+        .iter()
+        .find(|s| matches!(s.kind, StepKind::WriteBootFile { .. }))
+        .and_then(|s| s.command.as_ref()?.stdin.as_deref())
+        .unwrap()
+}
+
+/// `sh -n` only parses.
+fn check_syntax(plan: &Plan) {
+    for phase in [Phase::Apply, Phase::Verify, Phase::Undo] {
+        for lang in [Lang::De, Lang::En] {
+            let script = render_script(plan, phase, lang);
+            let out = Command::new("sh")
+                .args(["-n", "-c", &script])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}\n{script}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn debian() {
+    let m = Machine::example();
+    let plan = enable(&m, AMPERE);
+    let dir = "/home/me/src/gpu-unlock-7eb51bc";
+    assert_eq!(
+        lines(&plan.steps),
+        [
+            "apt-get install -y git make python3 xz-utils linux-headers-6.17.0-20-generic".into(),
+            format!("git clone --no-checkout https://github.com/Zagitta/gpu-unlock {dir}"),
+            "git checkout -B pinned 7eb51bccae0a0b7e599e084d971170e9a1e82d0c".into(),
+            format!("make inputs INPUTS={dir}-inputs"),
+            "sha256sum -c -".into(),
+            format!("make install-deb INPUTS={dir}-inputs"),
+            "modinfo -F version gpu_unlock".into(),
+            "mkdir -p /etc/default/grub.d".into(),
+            format!("tee {OWN}"),
+            "update-grub".into(),
+            "systemctl reboot".into(),
+        ]
+    );
+    let build = &plan.steps[5];
+    assert_eq!(build.privilege, Privilege::AsksItself);
+    assert_eq!(build.command.as_ref().unwrap().cwd.as_deref(), Some(dir));
+    assert!(plan.steps.last().unwrap().reboot);
+    assert_eq!(plan.steps.iter().filter(|s| s.reboot).count(), 1);
+    assert!(written(&plan.steps).ends_with(
+        "GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT gpu_unlock.targets=0000:03:00.0\"\n"
+    ));
+    assert_eq!(plan.targets, [AMPERE]);
+    assert_eq!(plan.proof, Proof::ReadFromUpstreamSources);
+    assert_eq!(plan.upstream.as_ref().unwrap().version, "2.0.0");
+    assert!(
+        plan.cautions
+            .iter()
+            .any(|c| c.kind == CautionKind::DownloadsNotChecked)
+    );
+    assert_eq!(
+        lines(&plan.undo),
+        [
+            "by hand",
+            "rm -f /etc/default/grub.d/zz-gpu-unlock.cfg",
+            "update-grub",
+            "apt-get remove -y gpu-unlock-dkms gpu-unlock-firmware",
+            "systemctl reboot",
+            "by hand",
+        ]
+    );
+    check_syntax(&plan);
+    let script = render_script(&plan, Phase::Apply, Lang::De);
+    assert!(script.contains("noch nie ausprobiert"));
+    assert!(render_script(&plan, Phase::Apply, Lang::En).contains("never tried"));
+    // The restart is announced, not run.
+    assert!(script.lines().all(|l| !l.starts_with("sudo systemctl")));
+}
+
+/// What the plan writes, the scan must read back.
+#[test]
+fn drop_in_round_trip_through_a_shell() {
+    let m = Machine::example();
+    let first = enable(&m, AMPERE);
+    let text = written(&first.steps).to_owned();
+    m.write(&OWN[1..], &text);
+    m.write(
+        &format!("lib/modules/{KERNEL}/updates/dkms/gpu_unlock.ko"),
+        "",
+    );
+    let report = m.scan();
+    assert_eq!(gpu(&report, AMPERE).state, State::Requested);
+    assert_eq!(
+        plan(&report, &request(ENABLE, AMPERE)),
+        Err(PlanError::NothingToDo)
+    );
+
+    let shell = format!(
+        "GRUB_CMDLINE_LINUX_DEFAULT='quiet splash'\n{text}printf %s \"$GRUB_CMDLINE_LINUX_DEFAULT\""
+    );
+    let out = Command::new("sh").args(["-euc", &shell]).output().unwrap();
+    assert_eq!(out.stdout, b"quiet splash gpu_unlock.targets=0000:03:00.0");
+
+    let off = plan(&report, &request(DISABLE, AMPERE)).unwrap();
+    assert_eq!(
+        lines(&off.steps),
+        [&format!("rm -f {OWN}"), "update-grub", "systemctl reboot"]
+    );
+    assert!(written(&off.undo).contains(AMPERE));
+    check_syntax(&off);
+}
+
+#[test]
+fn merges_configured_cards() {
+    let two = "0000:04:00.0";
+    let m = Machine::example();
+    m.card(two, 0x2204, "nvidia");
+    let own = &OWN[1..];
+
+    m.write(own, "X=\"gpu_unlock.targets=0000:04:00.0,05:00.0\"");
+    let plan_two = enable(&m, AMPERE);
+    assert_eq!(plan_two.targets, [AMPERE, two]);
+    assert_eq!(plan_two.dropped_targets, ["05:00.0"]);
+    assert!(written(&plan_two.steps).contains("targets=0000:03:00.0,0000:04:00.0\""));
+    assert!(
+        plan_two
+            .cautions
+            .iter()
+            .any(|c| c.kind == CautionKind::HardRebootWithTwoCards)
+    );
+
+    // "all" cannot be mixed with addresses, so it is spelled out.
+    m.write(own, "X=\"gpu_unlock.targets=all\"");
+    let off = plan(&m.scan(), &request(DISABLE, AMPERE)).unwrap();
+    assert_eq!(off.targets, [two]);
+    assert!(written(&off.steps).contains("targets=0000:04:00.0\""));
+    assert!(written(&off.undo).contains("targets=all\""));
+
+    // Set in the main file by hand: that line is the user's to remove.
+    m.remove(own);
+    m.write(
+        "etc/default/grub",
+        "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet gpu_unlock.targets=0000:03:00.0\"",
+    );
+    let off = plan(&m.scan(), &request(DISABLE, AMPERE)).unwrap();
+    assert_eq!(
+        off.steps[0].kind,
+        StepKind::RemoveKernelOptionByHand {
+            option: "gpu_unlock.targets".into(),
+            path: Some("/etc/default/grub".into())
+        }
+    );
+    assert_eq!(
+        lines(&off.steps),
+        ["by hand", "update-grub", "systemctl reboot"]
+    );
+}
+
+#[test]
+fn fedora() {
+    let m = Machine::example();
+    m.write("etc/os-release", "ID=fedora\n");
+    m.write("usr/sbin/grubby", "");
+    let on = enable(&m, AMPERE);
+    let steps = lines(&on.steps);
+    assert_eq!(
+        steps[0],
+        format!("dnf install -y git make python3 xz kernel-devel-{KERNEL}")
+    );
+    assert!(steps.contains(&"make install-rpm".into()));
+    assert!(
+        !steps.iter().any(|s| s.contains("INPUTS")),
+        "the RPM spec checks sums"
+    );
+    assert!(
+        !on.cautions
+            .iter()
+            .any(|c| c.kind == CautionKind::DownloadsNotChecked)
+    );
+    let set = "grubby --update-kernel=ALL --args=gpu_unlock.targets=0000:03:00.0";
+    assert!(steps.contains(&set.into()));
+    let remove = "grubby --update-kernel=ALL --remove-args=gpu_unlock.targets";
+    assert!(lines(&on.undo).contains(&remove.into()));
+    check_syntax(&on);
+
+    m.load("gpu_unlock", AMPERE);
+    let action = Action::Disable {
+        remove_packages: true,
+    };
+    let off = plan(&m.scan(), &request(action, AMPERE)).unwrap();
+    assert_eq!(
+        lines(&off.steps),
+        [
+            remove,
+            "dnf remove -y gpu-unlock-dkms gpu-unlock-firmware",
+            "systemctl reboot"
+        ]
+    );
+    assert_eq!(lines(&off.undo)[0], set);
+}
+
+#[test]
+fn arch_and_other() {
+    let m = Machine::example();
+    m.write("etc/os-release", "ID=cachyos\nID_LIKE=arch\n");
+    let on = enable(&m, AMPERE);
+    assert!(lines(&on.steps).contains(&"make install-arch".into()));
+    let option = "gpu_unlock.targets=0000:03:00.0".to_owned();
+    let by_hand = StepKind::SetKernelOptionByHand { option };
+    assert!(on.steps.iter().any(|s| s.kind == by_hand && s.manual));
+
+    m.write("etc/os-release", "ID=void\n");
+    let on = enable(&m, AMPERE);
+    let steps = lines(&on.steps);
+    assert!(!steps.iter().any(|s| s.starts_with("make")));
+    assert!(
+        on.steps
+            .iter()
+            .any(|s| matches!(s.kind, StepKind::BuildByHand { .. }))
+    );
+    assert!(on.steps.iter().any(|s| s.kind == by_hand));
+    assert!(on.hurdles.contains(&Hurdle::DistributionWithoutPackage));
+    check_syntax(&on);
+}
+
+#[test]
+fn trial_leaves_boot_configuration_alone() {
+    let m = Machine::example();
+    let trial = plan(&m.scan(), &request(Action::Enable { trial: true }, AMPERE)).unwrap();
+    assert!(!lines(&trial.steps).iter().any(|l| l.contains("grub")));
+    let last = trial.steps.last().unwrap();
+    assert!(last.manual && last.reboot);
+    assert!(!lines(&trial.undo).iter().any(|l| l.contains("grub")));
+    check_syntax(&trial);
+}
+
+#[test]
+fn turing_and_conflict() {
+    let pci = "0000:01:00.0";
+    let m = Machine::new();
+    m.card(pci, 0x1e07, "nvidia");
+    let mut wanted = request(ENABLE, pci);
+    wanted.target = PlanTarget::Unlock {
+        pci: pci.into(),
+        id: UnlockId::TuringUnlock,
+    };
+    let on = plan(&m.scan(), &wanted).unwrap();
+    let steps = lines(&on.steps);
+    assert!(
+        steps.contains(&"git checkout -B pinned 417f333263ff169e8f449c931b70db9dfd7b8ef4".into())
+    );
+    assert!(steps.contains(&"make install-deb".into()));
+    assert!(written(&on.steps).contains("turing_unlock.targets=0000:01:00.0"));
+    m.load("gpu_unlock", "all");
+    let other = UnlockId::GpuUnlock;
+    assert_eq!(plan(&m.scan(), &wanted), Err(PlanError::Conflict { other }));
+}
+
+#[test]
+fn refusals() {
+    let m = Machine::example();
+    let report = m.scan();
+    let get = |r: PlanRequest| plan(&report, &r).unwrap_err();
+    assert_eq!(get(request(ENABLE, "0000:09:00.0")), PlanError::UnknownCard);
+    assert_eq!(
+        get(request(ENABLE, BLACKWELL_1)),
+        PlanError::NotAvailable {
+            reason: NoReason::GenerationUnsupported
+        }
+    );
+    assert_eq!(get(request(DISABLE, AMPERE)), PlanError::NothingToDo);
+    for dir in [
+        "", "/", "relative", "/a b", "/a/../b", "/a$(id)", "/a'b", "/a\nb",
+    ] {
+        let mut r = request(ENABLE, AMPERE);
+        r.source_dir = dir.into();
+        assert_eq!(get(r), PlanError::BadSourceDir, "{dir:?}");
+    }
+}
+
+#[test]
+fn p2p_and_bar_are_guided() {
+    let m = Machine::example();
+    let report = m.scan();
+    let pair = |action, a: &str, b: &str| PlanRequest {
+        action,
+        target: PlanTarget::P2p {
+            a: a.into(),
+            b: b.into(),
+        },
+        source_dir: String::new(),
+    };
+    let same = plan(&report, &pair(ENABLE, BLACKWELL_1, BLACKWELL_2)).unwrap();
+    let kinds = |p: &Plan| p.steps.iter().map(|s| s.kind.clone()).collect::<Vec<_>>();
+    assert_eq!(kinds(&same).len(), 3);
+    assert!(matches!(
+        kinds(&same)[0],
+        StepKind::InstallDriverVersion { .. }
+    ));
+    assert!(same.steps.iter().all(|s| s.manual || s.reboot));
+    assert_eq!(same.verify.last().unwrap().kind, StepKind::CheckP2pData);
+    let mixed = plan(&report, &pair(ENABLE, BLACKWELL_1, AMPERE)).unwrap();
+    assert!(kinds(&mixed).contains(&StepKind::EnableBarInFirmware));
+    assert!(
+        kinds(&mixed)
+            .iter()
+            .any(|k| matches!(k, StepKind::PatchLibcuda { .. }))
+    );
+    assert!(
+        mixed
+            .undo
+            .iter()
+            .any(|s| s.kind == StepKind::RestoreLibcuda)
+    );
+    let off = plan(&report, &pair(DISABLE, BLACKWELL_1, AMPERE)).unwrap();
+    assert_eq!(kinds(&off)[0], StepKind::RestoreStockModules);
+
+    let mut bar = request(ENABLE, AMPERE);
+    bar.target = PlanTarget::Unlock {
+        pci: AMPERE.into(),
+        id: UnlockId::ResizableBar,
+    };
+    let on = plan(&report, &bar).unwrap();
+    assert_eq!(kinds(&on), [StepKind::EnableBarInFirmware]);
+    bar.target = PlanTarget::Unlock {
+        pci: BLACKWELL_1.into(),
+        id: UnlockId::ResizableBar,
+    };
+    assert_eq!(plan(&report, &bar), Err(PlanError::NothingToDo));
+    for p in [&same, &mixed, &off, &on] {
+        check_syntax(p);
+    }
+}
+
+#[test]
+fn quoting_survives_a_real_shell() {
+    for word in [
+        "",
+        " ",
+        "plain",
+        "a b",
+        "'",
+        "''",
+        "a'b\"c",
+        "$(id)",
+        "`id`",
+        "$HOME",
+        "\\",
+        "a\nb",
+        "-n",
+        "*",
+        "~",
+        "a=b",
+        "#x",
+        "!!",
+        "ä€\u{1b}[31m",
+        "; exit 3;",
+        "\\'",
+        "'; exit 3; '",
+    ] {
+        let script = format!("printf '%s' {}", quote(word));
+        let out = Command::new("sh").args(["-euc", &script]).output().unwrap();
+        assert!(out.status.success(), "{word:?}");
+        assert_eq!(out.stdout, word.as_bytes(), "{word:?}");
+    }
+    assert_eq!(quote("a\0b"), "ab");
+}
+
+/// A plan may come from a file, so nothing in it may break out of its place.
+#[test]
+fn hostile_plan_stays_quoted() {
+    let m = Machine::example();
+    let evil = "x'\n$(touch pwned)\n`touch pwned`\r; touch pwned #";
+    let mut p = enable(&m, AMPERE);
+    p.links = vec![evil.into()];
+    p.dropped_targets = vec![evil.into()];
+    p.upstream.as_mut().unwrap().url = evil.into();
+    p.hurdles = vec![Hurdle::InvalidTarget { entry: evil.into() }];
+    p.steps = vec![
+        Step {
+            kind: StepKind::BuildByHand { url: evil.into() },
+            command: None,
+            privilege: Privilege::User,
+            manual: true,
+            reboot: false,
+        },
+        Step {
+            kind: StepKind::SetKernelOption {
+                option: evil.into(),
+            },
+            command: Some(CommandLine {
+                argv: vec!["printf".into(), "%s".into(), evil.into()],
+                stdin: Some(evil.into()),
+                cwd: Some(".".into()),
+            }),
+            privilege: Privilege::User,
+            manual: false,
+            reboot: false,
+        },
+    ];
+    // Runs only printf and read; the check for root is not the subject here.
+    let script = render_script(&p, Phase::Apply, Lang::En).replace("exit 1", ":");
+    let out = Command::new("sh")
+        .args(["-c", &format!("echo | {{ {script}\n}}")])
+        .current_dir(m.root())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.ends_with(evil), "{stdout}");
+    assert!(!m.path("pwned").exists());
+}
+
+#[test]
+fn plan_survives_serde() {
+    let p = enable(&Machine::example(), AMPERE);
+    let json = serde_json::to_string(&p).unwrap();
+    assert!(json.contains("\"proof\":\"read_from_upstream_sources\""));
+    assert_eq!(serde_json::from_str::<Plan>(&json).unwrap(), p);
+}
+
+#[test]
+fn finished_install_is_not_repeated() {
+    let m = Machine::example();
+    m.load("gpu_unlock", "(null)");
+    m.write("proc/cmdline", "quiet");
+    let on = enable(&m, AMPERE);
+    assert_eq!(on.steps.len(), 4);
+    assert!(!lines(&on.undo).iter().any(|l| l.contains("remove")));
+}

@@ -68,7 +68,15 @@ impl Editor {
 }
 fn choice(ui: &mut Ui, title: &str, idx: &mut usize, options: &[&str]) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(title);
+        let row = egui::vec2(150., ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(
+            row,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(row.x);
+                ui.label(title)
+            },
+        );
         egui::ComboBox::from_id_salt(title)
             .width(212.)
             .selected_text(options[*idx])
@@ -367,7 +375,7 @@ fn advanced_options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
         (
             &mut p.hags,
             "Wine HAGS",
-            "Setzt WINEHAGS. In Proton, GE und CachyOS fand sich kein Beleg für eine Wirkung.",
+            "Setzt WINEHAGS. Die Startskripte von Proton, GE und CachyOS lesen das nicht, eine Wirkung ist nicht belegt.",
         ),
         (
             &mut p.nvk,
@@ -621,6 +629,11 @@ impl Manager {
             ui.spinner();
             return request;
         };
+        let has = |tool: &str| {
+            self.system
+                .as_ref()
+                .is_none_or(|s| s.tools.iter().any(|t| t == tool))
+        };
         let outlook = activation::outlook(
             p,
             &State {
@@ -631,11 +644,7 @@ impl Manager {
                 history: &self.versions.history,
                 runner: &g.runner_info,
             },
-            |tool| {
-                self.system
-                    .as_ref()
-                    .is_none_or(|s| s.tools.iter().any(|t| t == tool))
-            },
+            has,
         );
         let doubts = self
             .system
@@ -661,7 +670,10 @@ impl Manager {
             });
         }
         options(ui, &mut editor.draft, &g.runner_info);
-        if let Ok(plan) = editor.draft.plan_for(&g.runner_info) {
+        // The line must start on this system, so it leaves out what the launcher would leave out.
+        let mut shown = editor.draft.clone();
+        activation::drop_missing(&mut shown, has);
+        if let Ok(plan) = shown.plan_for(&g.runner_info) {
             let umu = self
                 .system
                 .as_ref()
@@ -788,7 +800,7 @@ fn start_card(
         }
         return Ok(());
     }
-    ui.label("Im Launcher des Spiels einmal als vorangestellten Befehl eintragen, in Lutris „Befehlspräfix“, in Heroic „Wrapper“. Weitere Profilwechsel übernimmt der Starter.");
+    ui.label("Im Launcher des Spiels einmal als vorangestellten Befehl eintragen, in Lutris „Command prefix“, in Heroic „Wrapper command“. Weitere Profilwechsel übernimmt der Starter.");
     ui.monospace(&starter);
     if ui.button("Profilstarter kopieren").clicked() {
         ui.ctx().copy_text(starter)

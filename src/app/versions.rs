@@ -292,3 +292,8 @@ impl Versions {
         (paths, labels.join("  /  "))
     }
 }
+impl Versions {
+    pub fn count(&self) -> usize {
+        self.all.len()
+    }
+}

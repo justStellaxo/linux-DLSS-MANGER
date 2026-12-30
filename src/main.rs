@@ -41,7 +41,7 @@ fn main() -> eframe::Result {
         "DLSS Manager",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(eframe::egui::Visuals::dark());
+            app::theme::setup(&cc.egui_ctx);
             Ok(Box::new(app::Manager::new(path)))
         }),
     )

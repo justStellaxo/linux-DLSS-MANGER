@@ -1,5 +1,6 @@
 mod measure;
 mod profiles;
+pub mod theme;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::path::PathBuf;
@@ -107,38 +108,14 @@ impl Manager {
             }
         }
         egui::Panel::left("sidebar")
-            .exact_size(196.)
+            .exact_size(208.)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(22, 26, 30))
                     .inner_margin(16),
             )
-            .show(ui, |ui| {
-                ui.add_space(12.);
-                ui.label(RichText::new("DLSS").size(30.).strong().color(GREEN));
-                ui.label(RichText::new("MANAGER   /   LINUX").size(12.).strong());
-                ui.add_space(32.);
-                for (i, name) in PAGES.iter().enumerate() {
-                    let selected = i == self.page;
-                    let b = egui::Button::new(RichText::new(*name).size(16.).color(if selected {
-                        Color32::BLACK
-                    } else {
-                        Color32::LIGHT_GRAY
-                    }))
-                    .fill(if selected {
-                        GREEN
-                    } else {
-                        Color32::TRANSPARENT
-                    });
-                    if ui.add_sized([164., 38.], b).clicked() {
-                        self.page = i;
-                    }
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.weak(env!("CARGO_PKG_VERSION"));
-                });
-            });
+            .show(ui, |ui| theme::sidebar(ui, &mut self.page));
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -147,22 +124,35 @@ impl Manager {
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
-                ui.label(RichText::new(PAGES[self.page]).strong().size(27.));
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(PAGES[self.page]).strong().size(29.));
                     if let Some(game) = &self.game {
+                        ui.weak("/");
                         ui.colored_label(GREEN, &game.name);
                         ui.weak(&game.launcher);
                     }
-                    if self.loading || self.game.is_some() && self.inventory.is_none() {
-                        ui.spinner();
-                    }
-                    if !self.message.is_empty() {
-                        ui.label(&self.message);
-                        if ui.small_button("×").clicked() {
-                            self.message.clear()
-                        }
-                    }
                 });
+                if !self.message.is_empty()
+                    || self.loading
+                    || self.game.is_some() && self.inventory.is_none()
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        if self.loading || self.game.is_some() && self.inventory.is_none() {
+                            ui.spinner();
+                        }
+                        if !self.message.is_empty() {
+                            egui::ScrollArea::vertical()
+                                .id_salt("notices")
+                                .max_height(90.)
+                                .show(ui, |ui| {
+                                    ui.label(&self.message);
+                                });
+                            if ui.small_button("×").clicked() {
+                                self.message.clear()
+                            }
+                        }
+                    });
+                }
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt(self.page)
@@ -294,13 +284,7 @@ impl Manager {
                         .map_or("…".into(), |s| s.gpu.len().to_string()),
                     5,
                 ),
-                (
-                    "DLSS-Dateien im Spiel",
-                    self.inventory
-                        .as_ref()
-                        .map_or("–".into(), |s| s.dlls.len().to_string()),
-                    2,
-                ),
+                ("DLLs im Katalog", self.versions.count().to_string(), 2),
             ];
             for (col, (title, count, next)) in cols.iter_mut().zip(metrics) {
                 card(col, |ui| {
@@ -313,8 +297,24 @@ impl Manager {
         });
         card(ui, |ui| {
             ui.heading("Spielebibliothek");
-            ui.label("Wähle ein installiertes Spiel oder füge seinen Ordner hinzu. Der erste Scan liest nur die Dateien.");
-            ui.horizontal(|ui| {
+            if self.games.is_empty() {
+                ui.label("Füge einen Spielordner hinzu oder suche nach installierten Spielen. Beim Scan bleiben die Dateien unverändert.");
+            } else {
+                let mut selected = None;
+                for g in self.games.iter().take(4) {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link(&g.name).clicked() {
+                            selected = Some(g.clone())
+                        }
+                        ui.weak(&g.launcher);
+                    });
+                }
+                if let Some(g) = selected {
+                    self.select(ui, g);
+                    self.page = 1
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Bibliothek öffnen").clicked() {
                     self.page = 1;
                 }
@@ -350,7 +350,29 @@ impl Manager {
                 self.page = 5
             }
         });
-        ui.weak(format!("Lokale Daten · {}", self.root.display()));
+        ui.columns(2, |cols| {
+            card(&mut cols[0], |ui| {
+                ui.heading("Versionen vergleichen");
+                ui.label(
+                    "MangoHud-Aufnahmen nach Spielprofil auswerten und Frametimes vergleichen.",
+                );
+                if ui.link("Zu den Messungen").clicked() {
+                    self.page = 4
+                }
+            });
+            card(&mut cols[1], |ui| {
+                ui.heading("Wiederherstellung");
+                ui.label(
+                    "Gesicherte DLLs prüfen und den Stand vor einem Wechsel wiederherstellen.",
+                );
+                if ui.link("Sicherungen öffnen").clicked() {
+                    self.page = 6
+                }
+            });
+        });
+        ui.collapsing("Datenspeicher", |ui| {
+            ui.monospace(self.root.display().to_string());
+        });
     }
     fn library_page(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {

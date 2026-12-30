@@ -25,8 +25,9 @@ Start am 30. Dezember 2026. Verantwortlich für Implementierung, Dokumentation u
 
 Stand 30. Dezember 2026. Die Pakete B bis E sind in der Grundfassung umgesetzt. Bis zur Freigabe folgen in dieser Reihenfolge:
 
-1. Seite „Unlocks“ mit gemeinsamer Treiberdiagnose, Startoptionen je Proton-Version, Signaturprüfung und weitere Komponenten im Katalog.
-2. Nachweis zum letzten Spielstart mit Starter und Spielseite verbinden.
-3. Profile und Sicherungen verwalten und aufräumen, Bedienung für Einsteiger, Deinstallationsprogramm.
-4. Fenstertest aller Seiten, neues Paket und Anleitung für den Hardwaretest.
-5. Hardwaretest nach der [Abnahmematrix](abnahme.md), Korrekturen, Version 1.
+1. Signaturprüfung und weitere Komponenten im Katalog. Nachweis zum letzten Spielstart mit Starter und Spielseite verbinden.
+2. Profile und Sicherungen verwalten und aufräumen, Bedienung für Einsteiger, Flatpak-Datenordner.
+3. Fenstertest aller Seiten, neues Paket und Anleitung für den Hardwaretest.
+4. Hardwaretest nach der [Abnahmematrix](abnahme.md), Korrekturen, Version 1.
+
+Erledigt am 30. Dezember 2026: Seite „Unlocks“ mit gemeinsamer Treiberdiagnose, Startoptionen je Proton-Version, Deinstallation.

@@ -1,4 +1,4 @@
-use super::{unsaved::Leave, *};
+use super::{unsaved::Leave, unusable::Unusable, *};
 use crate::{
     activation::{self, Outlook, State},
     library::{Runner, RunnerKind},
@@ -32,6 +32,8 @@ pub(super) struct Editor {
     ask: Option<Ask>,
     /// Name and settings that can be left without losing any input.
     clean: (String, Profile),
+    /// The default for new games cannot be read.
+    global: Option<Unusable>,
 }
 /// A question about the profile in the editor.
 enum Ask {
@@ -41,6 +43,7 @@ enum Ask {
 impl Editor {
     pub fn load(&mut self, root: &Path, game: &Game) -> anyhow::Result<()> {
         *self = Self::default();
+        self.check_global(root);
         match Book::open(root, &game.root) {
             Ok(b) => self.book = b,
             Err(e) => {
@@ -50,6 +53,9 @@ impl Editor {
         };
         self.open_first();
         Ok(())
+    }
+    fn check_global(&mut self, data: &Path) {
+        self.global = Unusable::split(book::global_file(data), book::global(data)).1
     }
     /// The active profile, otherwise any.
     fn open_first(&mut self) {
@@ -672,8 +678,11 @@ impl Manager {
             }
             return None;
         }
-        if !editor.book.notice.is_empty() {
-            ui.colored_label(Color32::YELLOW, &editor.book.notice);
+        if let Some(global) = &editor.global
+            && let Some(result) = global.show(ui, "Um eine neue Vorgabe zu speichern,")
+        {
+            editor.check_global(&self.root);
+            self.message = result.unwrap_or_else(|e| e)
         }
         editor.draft.dlls = self.versions.pinned();
         card(ui, |ui| active_state(ui, editor));
@@ -763,14 +772,11 @@ impl Manager {
                 .on_hover_text("Für neue Spiele, ohne lokale DLL-Pfade")
                 .clicked()
             {
-                let mut p = editor.draft.clone();
-                p.dlls.clear();
-                self.message = match p
-                    .plan()
-                    .and_then(|_| storage::save(&self.root.join("global.json"), &p))
-                {
+                let saved = book::save_global(&self.root, &editor.draft);
+                editor.check_global(&self.root);
+                self.message = match saved {
                     Ok(_) => "Vorgabe für neue Spiele gespeichert".into(),
-                    Err(e) => format!("{e:#}"),
+                    Err(e) => format!("Vorgabe nicht gespeichert. {e:#}"),
                 }
             }
         });

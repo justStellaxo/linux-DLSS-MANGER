@@ -6,8 +6,8 @@ mod profiles;
 mod steam;
 pub mod theme;
 mod unlocks;
-mod unusable;
 mod unsaved;
+mod unusable;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::{
@@ -1102,5 +1102,43 @@ mod window {
         let line = steam::line(&program, &root) + " %command%";
         let on = shown(Some(&line));
         assert!(on("Der Profilstarter steht in den Startoptionen") && !on("Trotzdem"));
+    }
+    #[test]
+    fn a_damaged_default_for_new_games_is_never_overwritten() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (data, root) = (base.join("data"), base.join("Spiel"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let file = data.join("global.json");
+        let ctx = egui::Context::default();
+        // Cut off, and from a newer version.
+        for content in ["{\"schema\":2,\"fps\":6", "{\"schema\":9}"] {
+            fs::write(&file, content).unwrap();
+            let mut app = Manager::new(data.clone());
+            app.system = Some(System::default());
+            app.page = 3;
+            select(&mut app, &ctx, &root);
+            let list = frame(&mut app, &ctx, vec![]);
+            assert!(list.iter().any(|(t, _)| t == file.to_str().unwrap()));
+            assert_eq!(app.editor.draft, Profile::default());
+            app.editor.draft.fps = 90;
+            click(&mut app, &ctx, "Als globale Vorgabe");
+            assert!(
+                app.message.contains("Vorgabe nicht gespeichert"),
+                "{}",
+                app.message
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), content);
+            click(&mut app, &ctx, "Datei beiseitelegen und neu beginnen");
+            assert!(app.message.contains(".bad"), "{}", app.message);
+            assert_eq!(app.editor.draft.fps, 90);
+            click(&mut app, &ctx, "Als globale Vorgabe");
+            assert_eq!(crate::book::global(&data).unwrap().unwrap().fps, 90);
+            let kept = library::entries(&data)
+                .filter(|p| p.extension() == Some("bad".as_ref()))
+                .any(|p| fs::read_to_string(p).unwrap() == content);
+            assert!(kept);
+        }
     }
 }

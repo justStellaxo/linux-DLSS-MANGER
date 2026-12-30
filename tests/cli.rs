@@ -95,7 +95,10 @@ fn swapped_names_files_and_sets_the_exit_code() {
         ask(0);
     }
     m.write(journal, "{");
-    assert!(ask(1).1.contains("nicht lesbar"));
+    let error = ask(1).1;
+    assert!(error.contains("nicht lesbar"), "{error}");
+    // The date in local time instead of the folder name.
+    assert!(!error.contains("2026-01-01_"), "{error}");
 }
 
 #[test]
@@ -132,6 +135,16 @@ fn starters_name_the_games_from_steam_and_the_profiles() {
     let line =
         "\n  flatpak override --user --nofilesystem='/x/dlss-manager' com.valvesoftware.Steam\n";
     assert!(ask().contains(line), "{}", ask());
+    // The uninstaller keeps the data while the list may lack games.
+    let list = "data/dlss-manager/folders.json";
+    m.write(list, "[\"/spiele");
+    let out = run(&m, &["--starters"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{text}");
+    assert!(text.contains("unvollständig") && text.contains("folders.json"));
+    assert!(text.contains("\n  Eins\n"), "{text}");
+    m.write(list, "[]");
+    assert!(!ask().contains("unvollständig"));
 }
 
 #[test]

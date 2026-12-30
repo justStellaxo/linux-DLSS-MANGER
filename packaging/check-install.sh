@@ -156,6 +156,11 @@ says 'nichts zu entfernen'
 refused ./uninstall.sh --delete-data < /dev/null
 says 'Es ist unklar'
 printf '{"game":"%s","state":"Wiederhergestellt","rows":[{"relative":"nvngx_dlss.dll","old":"a","new":"b"}]}\n' "$game" > "$swap/journal.json"
+printf '["/spiele' > "$data/folders.json"
+refused ./uninstall.sh --delete-data < /dev/null
+says 'Die Daten werden nicht gelöscht'
+says "$data/folders.json"
+mv "$data/folders.json" "$data/folders.bad"
 mkdir "$testdir/outside"
 cp "$testdir/foreign" "$testdir/outside/file"
 ln -s "$testdir/outside" "$data/link"

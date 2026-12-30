@@ -57,6 +57,21 @@ refuse_with_swaps() {
     fail "Es wurde nichts entfernt."
 }
 
+# Sets `starters` to what the program said and `listed` to whether that is all there is.
+check_starters() {
+    listed=true
+    starters=
+    if test -n "$tool"; then
+        starters=$("$tool" --starters 2>&1) || listed=false
+    fi
+}
+refuse_with_damage() {
+    if $listed; then return; fi
+    say "" "Die Daten werden nicht gelöscht. Es ist unklar, welche Spiele sie noch brauchen:" "$starters" "" \
+        "DLSS Manager öffnen und eine beschädigte Datei dort beiseitelegen. Danach dieses Skript erneut starten." >&2
+    fail "Es wurde nichts entfernt."
+}
+
 # remove BASE FOLDER NAME: only a regular file that really lies in that folder.
 remove() {
     file="$1/$2$3"
@@ -130,14 +145,17 @@ main() {
         fi
         refuse_with_swaps
     fi
+    check_starters
+    if $delete; then refuse_with_damage; fi
 
     if $installed; then
         say "WICHTIG: Steam-Spiele mit Profilstarter starten ohne DLSS Manager nicht mehr." \
             "Der Starter ist der Eintrag „… dlss-manager … --run … %command%“ in Steam unter" \
             "Eigenschaften → Allgemein → Startoptionen. Dieses Skript ändert Steam nicht." \
             "Den Eintrag bei jedem betroffenen Spiel selbst löschen." ""
-        if test -z "$tool" || ! "$tool" --starters; then
-            say "Welche Spiele betroffen sind, ließ sich nicht ermitteln. Bitte in Steam nachsehen."
+        if test -n "$starters"; then say "$starters"; fi
+        if test -z "$tool" || ! $listed; then
+            say "Welche Spiele betroffen sind, ließ sich nicht vollständig ermitteln. Bitte in Steam nachsehen."
         fi
         say "" "Läuft Steam gerade, kann die Liste veraltet sein. Bei anderen Launchern ebenfalls nachsehen."
         if ! $delete && test "$swaps" = some; then

@@ -110,12 +110,12 @@ fn time(dir: &Path) -> Option<chrono::DateTime<chrono::Local>> {
     let utc = chrono::NaiveDateTime::parse_from_str(name, "%Y-%m-%d_%H-%M-%S_%f").ok()?;
     Some(utc.and_utc().into())
 }
-fn folders(data: &Path) -> Vec<PathBuf> {
+pub fn folders(data: &Path) -> Vec<PathBuf> {
     entries(&data.join("backups")).collect()
 }
 /// Local time of a backup, as exact as needed to tell it from the others. Other folder names
 /// stay as they are.
-fn title(dir: &Path, all: &[PathBuf]) -> String {
+pub fn title(dir: &Path, all: &[PathBuf]) -> String {
     let own = |f: &str| time(dir).map(|t| t.format(f).to_string());
     [
         "%d.%m.%Y %H:%M",

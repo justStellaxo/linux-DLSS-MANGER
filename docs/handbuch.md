@@ -40,9 +40,9 @@ Deine Daten bleiben erhalten. Das Skript nennt den Ordner, siehe [Sicherungen un
 | `--yes` | Entfernt ohne Rückfrage. Die eigenen Daten bleiben. |
 | `--delete-data` | Löscht zusätzlich den ganzen Datenordner mit Profilen, Sicherungen, Katalog, Messungen und Unlock-Skripten. Dafür musst du immer `LOESCHEN` eintippen. |
 
-`--delete-data` lehnt ab, solange eine Sicherung noch gebraucht wird oder ihr Protokoll nicht lesbar ist. Ohne die Sicherungen gäbe es keinen Weg zurück zu den Originalen. Das gilt auch, wenn das Laufwerk mit dem Spiel gerade nicht eingehängt ist. Ist das Spiel deinstalliert, unter **Sicherungen** den Vorgang mit **Aktuellen Stand übernehmen** abschließen. Wer die Daten erst später löschen will, startet `./uninstall.sh --delete-data` aus dem entpackten Archiv.
+`--delete-data` lehnt ab, solange eine Sicherung noch gebraucht wird oder ihr Protokoll nicht lesbar ist. Ohne die Sicherungen gäbe es keinen Weg zurück zu den Originalen. Das gilt auch, wenn das Laufwerk mit dem Spiel gerade nicht eingehängt ist. Ebenso bleibt alles erhalten, solange die Ordnerliste oder eine Profildatei beschädigt ist, denn dann kann die Liste der Spiele unvollständig sein. Eine solche Datei zuerst in der App beiseitelegen. Ist das Spiel deinstalliert, unter **Sicherungen** den Vorgang mit **Aktuellen Stand übernehmen** abschließen. Wer die Daten erst später löschen will, startet `./uninstall.sh --delete-data` aus dem entpackten Archiv.
 
-`dlss-manager --swapped` und `--starters` lesen nur. `--swapped` endet mit Code 0, wenn keine Dateien getauscht sind, mit Code 3, wenn doch, und mit Code 1, wenn sich das nicht klären lässt.
+`dlss-manager --swapped` und `--starters` lesen nur. `--swapped` endet mit Code 0, wenn keine Dateien getauscht sind, mit Code 3, wenn doch, und mit Code 1, wenn sich das nicht klären lässt. `--starters` endet mit Code 4, wenn eine beschädigte Datei des DLSS Managers die Liste unvollständig machen kann.
 
 ## Erste Schritte
 
@@ -275,7 +275,7 @@ Je Spiel bleiben höchstens fünf Läufe erhalten. Belegen die älteren zusammen
 
 ## Profilregeln
 
-- Jede Installation hat eigene benannte Profile. Die globale Vorgabe gilt für neue Installationen ohne gespeicherte Profile. Lokale Dateipfade bleiben auf das Spiel beschränkt.
+- Jede Installation hat eigene benannte Profile. Die globale Vorgabe gilt für neue Installationen ohne gespeicherte Profile. Ist ihre Datei beschädigt, überschreibt die App sie nicht, sondern nennt Grund und Pfad und bietet an, sie beiseitezulegen. Lokale Dateipfade bleiben auf das Spiel beschränkt.
 - Dateien ohne festgelegte Version stehen auf **Original des Spiels**. Beim Aktivieren holt der Manager diese Originale zurück, falls er sie vorher getauscht hat.
 - Profile speichern ihre Einstellungen mit Namen und einer Formatnummer. Profile aus 1.0.0-alpha.1 werden beim ersten Speichern umgestellt, die alte Datei bleibt mit der Endung `.alpha1.json` erhalten. Unbekannte Angaben, etwa aus einer neueren Version, schalten nur das betroffene Profil ab. Sein Inhalt bleibt in der Datei stehen.
 - Mehrere Fenster überschreiben sich nicht gegenseitig. Wurde dasselbe Profil inzwischen woanders geändert, umbenannt oder gelöscht, meldet die App das und speichert, löscht oder aktiviert erst beim zweiten Versuch. Offene Fenster übernehmen fremde Änderungen, solange sie keine eigenen nicht gespeicherten Eingaben haben.

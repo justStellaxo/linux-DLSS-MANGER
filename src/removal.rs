@@ -53,8 +53,8 @@ pub fn swapped(data: &Path) -> Result<Vec<Swapped>> {
                 .any(|p| p.extension().is_some_and(|e| e == "bak"));
         if !harmless {
             bail!(
-                "Das Protokoll der Sicherung {} ist nicht lesbar. Ob Spieldateien getauscht sind, ist damit unklar.",
-                dir.display()
+                "Das Protokoll der Sicherung „{}“ ist nicht lesbar. Ob Spieldateien getauscht sind, ist damit unklar.",
+                swap::title(&dir, &swap::folders(data))
             )
         }
     }
@@ -200,8 +200,15 @@ pub fn starters(data: &Path, home: &Path, games: &[Game]) -> Starters {
 /// For the command line. The folder list of the user belongs to the known games.
 pub fn find_starters(data: &Path) -> Result<Starters> {
     let base = directories::BaseDirs::new().context("Kein Benutzerverzeichnis verfügbar")?;
-    let manual = storage::load(&data.join("folders.json")).unwrap_or_default();
-    Ok(starters(data, base.home_dir(), &library::discover(manual)))
+    let file = data.join("folders.json");
+    let manual: Result<Vec<PathBuf>> = storage::load_or_default(&file);
+    let damaged = manual.is_err();
+    let games = library::discover(manual.unwrap_or_default());
+    let mut found = starters(data, base.home_dir(), &games);
+    if damaged {
+        found.unreadable.push(file)
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

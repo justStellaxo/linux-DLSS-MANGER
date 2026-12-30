@@ -29,6 +29,10 @@ const BAD_INPUT: i32 = 2;
 /// The uninstaller deletes no data unless the answer is 0.
 const SWAPPED: i32 = 3;
 
+/// Answer of `--starters`: a file of this program is damaged, so games may be missing from the list.
+/// This too keeps the uninstaller from deleting data.
+const INCOMPLETE: i32 = 4;
+
 /// Handles the options of this file and returns the exit code, or `None` if the
 /// command line is for someone else.
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<i32> {
@@ -37,7 +41,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<i32> {
         "--json" => json(args).map(|text| (0, text)),
         "--plan" => plan(args).map(|text| (0, text)),
         "--swapped" => swapped(args),
-        "--starters" => starters(args).map(|text| (0, text)),
+        "--starters" => starters(args),
         _ => return None,
     };
     Some(match result {
@@ -128,9 +132,11 @@ fn swapped(args: impl Iterator<Item = OsString>) -> Result<(i32, String), Failur
     Ok((SWAPPED, lines.join("\n")))
 }
 
-fn starters(args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
+fn starters(args: impl Iterator<Item = OsString>) -> Result<(i32, String), Failure> {
     nothing_else(args)?;
-    let found = removal::find_starters(&data()?).map_err(|e| (1, format!("{e:#}")))?;
+    let data = data()?;
+    let found = removal::find_starters(&data).map_err(|e| (1, format!("{e:#}")))?;
+    let damaged = found.unreadable.iter().any(|p| p.starts_with(&data));
     let mut lines = Vec::new();
     let mut list = |title: &str, names: Vec<String>| {
         if !names.is_empty() {
@@ -167,7 +173,7 @@ fn starters(args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
     if lines.is_empty() {
         lines.push("Kein Profilstarter und keine gespeicherten Profile gefunden.".into())
     }
-    Ok(lines.join("\n"))
+    Ok((if damaged { INCOMPLETE } else { 0 }, lines.join("\n")))
 }
 
 fn target(id: &str, cards: &str) -> Result<PlanTarget, Failure> {

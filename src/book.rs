@@ -4,7 +4,7 @@ use crate::{
     profile::{Profile, id},
     storage,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -47,12 +47,31 @@ pub struct Book {
     pub active_damaged: Option<Damaged>,
     pub profiles: BTreeMap<String, Profile>,
     pub damaged: BTreeMap<String, Damaged>,
-    pub notice: String,
     /// Set after the profiles were taken over for this folder. The entries here stay as they were.
     pub moved: Option<PathBuf>,
 }
 pub fn file(data: &Path, root: &Path) -> PathBuf {
     data.join("profiles").join(format!("{}.json", id(root)))
+}
+pub fn global_file(data: &Path) -> PathBuf {
+    data.join("global.json")
+}
+/// The default for new games, if there is one.
+pub fn global(data: &Path) -> Result<Option<Profile>> {
+    let raw: Option<Value> = storage::load_or_default(&global_file(data))
+        .context("Vorgabe für neue Spiele nicht lesbar")?;
+    raw.map(|v| {
+        parse(v).map_err(|d| anyhow!("Vorgabe für neue Spiele nicht nutzbar: {}", d.reason))
+    })
+    .transpose()
+}
+/// Never replaces a default that cannot be read.
+pub fn save_global(data: &Path, p: &Profile) -> Result<()> {
+    let mut p = p.clone();
+    p.dlls.clear();
+    p.plan()?;
+    global(data)?;
+    storage::save(&global_file(data), &p)
 }
 fn parse(raw: Value) -> Result<Profile, Damaged> {
     if !raw.is_object() {
@@ -156,17 +175,8 @@ impl Book {
             root: root.into(),
             ..Default::default()
         };
-        let global = data.join("global.json");
-        let mut profile = Profile::default();
-        if global.exists() {
-            match storage::load::<Value>(&global)
-                .map_err(|e| e.to_string())
-                .and_then(|v| parse(v).map_err(|d| d.reason))
-            {
-                Ok(p) => profile = p,
-                Err(e) => b.notice = format!("Globale Vorgabe nicht verwendet · {e}"),
-            }
-        }
+        // The window explains an unusable default, a new game does not have to wait for it.
+        let mut profile = global(data).unwrap_or_default().unwrap_or_default();
         profile.dlls.clear();
         b.profiles.insert("Standard".into(), profile);
         Ok(b)
@@ -585,7 +595,7 @@ mod tests {
         fs::write(t.path().join("global.json"), r#"{"schema":2,"fg":"?"}"#).unwrap();
         let b = Book::open(t.path(), &t.path().join("g")).unwrap();
         assert_eq!(b.profiles["Standard"], Profile::default());
-        assert!(!b.notice.is_empty());
+        assert!(format!("{:#}", global(t.path()).unwrap_err()).contains("„fg“"));
     }
     #[test]
     fn unusable_entries_are_explained_in_german() {

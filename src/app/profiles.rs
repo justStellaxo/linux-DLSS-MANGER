@@ -922,7 +922,7 @@ fn active_state(ui: &mut Ui, editor: &Editor) {
     }
     let Some(active) = &book.active else {
         ui.strong("Kein Profil aktiv");
-        ui.label("Mit dem Profilstarter startet das Spiel ohne Profil und meldet das. Ein Profil wirkt erst nach „Aktivieren“.");
+        ui.label("Ein Profil wirkt erst nach „Aktivieren“. Bis dahin startet der Profilstarter das Spiel ohne Profil und meldet das. Liegen noch getauschte DLLs im Spiel, prüft er sie vorher und hält notfalls an.");
         return;
     };
     ui.label(

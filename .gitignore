@@ -28,3 +28,5 @@ gui_mockups/
 # OS/editor noise
 .DS_Store
 Thumbs.db
+
+/target/

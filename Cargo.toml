@@ -1,0 +1,29 @@
+[package]
+name = "dlss-manager"
+version = "1.0.0-alpha.1"
+edition = "2024"
+publish = false
+description = "Native Linux desktop manager for DLSS and Proton profiles"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+csv = "1"
+directories = "6"
+eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "system_fonts", "wayland", "wgpu", "x11"] }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+steamlocate = "2.1.1"
+pelite = { version = "0.10", default-features = false, features = ["std"] }
+serde_yaml_ng = "0.10"
+ureq = "3"
+tempfile = "3"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

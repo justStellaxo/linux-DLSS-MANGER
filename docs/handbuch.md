@@ -19,18 +19,28 @@ Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstel
 
 1. **Spiele** öffnen und das Spiel auswählen. Steam wird über die Bibliotheken und App-Manifeste gelesen. Dazu kommen Spiele, die in Steam von Hand hinzugefügt wurden. Proton, Steam Linux Runtime und andere Werkzeuge erscheinen nicht in der Liste. Für Heroic, Faugus, Bottles, Lutris und lokale Desktop-Einträge liest die App unterstützte JSON-, YAML- oder Desktop-Dateien. Befehle daraus führt sie nie aus. Fehlt ein Titel, über **Ordner** das vollständige Spielverzeichnis hinzufügen. Nennt ein Launcher nur das Programm, zum Beispiel in `bin/x64`, sucht die App den Spielordner darüber. Lässt er sich nicht sicher bestimmen, durchsucht sie auch die umgebenden Ordner, aber nie über den Bibliotheksordner, das Benutzerverzeichnis, das Laufwerk oder `Program Files` hinaus.
 2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
-3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Der Download endet erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und DLLs werden ebenfalls akzeptiert. Nur Dateien aus vertrauenswürdiger Quelle verwenden. Der Manager prüft PE-Architektur, Exportnamen, Produktversion und SHA-256. Er verifiziert keine Authenticode-Signaturen.
+3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Die App zeigt den Fortschritt, und der Download lässt sich abbrechen. Von selbst endet er erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und DLLs werden ebenfalls akzeptiert. Nur Dateien aus vertrauenswürdiger Quelle verwenden. Der Manager prüft PE-Architektur, Exportnamen, Produktversion und SHA-256. Er verifiziert keine Authenticode-Signaturen.
 4. Für jede gefundene Datei festlegen, welche Version das Profil verwendet. **Original des Spiels** steht für die Datei, die das Spiel selbst mitbringt. Auch die installierte Version lässt sich fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Im Katalog wird nur ausgewählt, getauscht wird noch nichts. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Native Linux-Bibliotheken mit der Endung `.so` werden im Inventar aufgeführt und bleiben unverändert.
 5. **Profile** öffnen. Eine Vorlage oder ein vorhandenes Profil als Ausgangspunkt wählen, Einstellungen anpassen und einen Namen vergeben. Eine Vorlage setzt die DLL-Auswahl auf **Original des Spiels** zurück, deshalb zuerst die Vorlage und danach die Versionen im Katalog wählen. **Speichern** merkt sich das Profil. Spieldateien und aktives Profil bleiben dabei, wie sie sind.
 6. Spiel beenden und **Aktivieren** wählen. Die App zeigt vorher, welche Dateien sie tauscht und was dem Start im Weg steht. Bei Dateiwechseln und externen Komponenten ist eine Bestätigung nötig. Danach ist das Profil samt passenden DLLs wirksam. Bei einem Wechsel des Spiels werden ungespeicherte Eingaben verworfen.
+
+### Spielordner bestätigen
+
+Lässt sich der Spielordner nicht sicher bestimmen, zeigt **Spiele** den vermuteten Ordner und fragt, ob er vollständig ist. Ohne Bestätigung sucht die App auch in den umgebenden Ordnern nach Anti-Cheat. Ein Fund bei einem Nachbarspiel kann dann den Wechsel sperren. Mit Bestätigung zählt nur noch der gezeigte Ordner. Funde darin sperren immer.
+
+Die Bestätigung gilt für Dateiwechsel und Spielstart. Sie verfällt, wenn der Ordner ersetzt wird, wenn direkt darin Unterordner hinzukommen oder verschwinden oder wenn in der Umgebung ein neuer Fund auftaucht. Dann fragt die App erneut. Über **Bestätigung zurücknehmen** lässt sie sich jederzeit aufheben.
+
+### Profile aus einem Unterordner übernehmen
+
+Frühere Versionen haben bei manchen Launchern den Programmordner, zum Beispiel `bin/x64`, für das Spiel gehalten. Findet die App dort gespeicherte Profile, bietet sie unter **Spiele** die Übernahme an. Profile, aktives Profil und Messungen werden kopiert, die alten Dateien bleiben erhalten. Gleichnamige Profile bekommen den Unterordner als Zusatz. Sicherungen gelten ohne weiteres Zutun auch für den neuen Ordner. Ein Profilstarter mit der alten Kennung verwendet nach der Übernahme das neue aktive Profil.
 
 ## Profile aktivieren
 
 Beim Aktivieren schreibt der Manager zuerst ein Protokoll und Sicherungen, tauscht dann jede Datei einzeln und prüft jeden Schritt. Bisher unbekannte Originale kommen in den lokalen Katalog. Erst wenn alle Dateien passen, gilt das Profil als aktiv. Scheitert ein Schritt, nimmt die App den Wechsel zurück und das bisherige Profil bleibt aktiv.
 
-Dateien ohne festgelegte Version gehen auf das Original des Spiels zurück. Ein Profil ohne DLL-Auswahl stellt also alle vom Manager getauschten Dateien wieder her. Nach einem Spielupdate gilt die neue Datei als Original. Von Hand oder durch andere Programme getauschte Dateien kennt der Manager nicht und behandelt sie ebenfalls als Original.
+Dateien ohne festgelegte Version gehen auf das Original des Spiels zurück. Ein Profil ohne DLL-Auswahl stellt also alle vom Manager getauschten Dateien wieder her. Nach einem Spielupdate gilt die neue Datei als Original. Von Hand oder durch andere Programme getauschte Dateien kennt der Manager nicht und behandelt sie ebenfalls als Original. Eine Grenze bleibt: Bringt ein Spielupdate genau die Version mit, die gerade eingetauscht ist, sehen beide Fälle auf der Festplatte gleich aus. Der Manager hält dann die ältere Datei weiter für das Original. Im Zweifel die Spieldateien im Launcher prüfen lassen.
 
-Die Aktivierung ist gesperrt bei laufendem Spiel, falls Dateien zu tauschen sind, bei einem unterbrochenen früheren Wechsel, bei fehlenden Versionen im Katalog, bei zu wenig freiem Speicher und bei Schutzmerkmalen. Die Rückkehr zu den Originalen bleibt auch bei Schutzmerkmalen möglich. Fehlende Programme wie MangoHud oder Gamescope nennt die App als Hinweis, das Spiel startet dann ohne sie.
+Die Aktivierung ist gesperrt bei laufendem Spiel, falls Dateien zu tauschen sind, bei einem unterbrochenen früheren Wechsel, bei fehlenden Versionen im Katalog, bei zu wenig freiem Speicher, bei Schutzmerkmalen und solange Steam für das Spiel ein Update vorgemerkt hat oder ausführt. Die Rückkehr zu den Originalen bleibt auch bei Schutzmerkmalen möglich. Fehlende Programme wie MangoHud oder Gamescope nennt die App als Hinweis, das Spiel startet dann ohne sie.
 
 Während des Wechsels bleibt das Fenster offen. Wird es geschlossen, wartet es auf das Ende des Vorgangs. Jeder Wechsel legt eine eigene Sicherung an, der Datenordner wächst dadurch mit.
 
@@ -57,6 +67,8 @@ Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-sen
 | Anti-Cheat gefunden, Profil ohne Mods und keine getauschten Dateien | Start ohne Profil |
 | Anti-Cheat gefunden, Profil mit Mods oder getauschte Dateien im Spiel | angehalten |
 | Festgelegte DLL fehlt oder hat eine andere Version, etwa nach einem Spielupdate | angehalten, Profil neu aktivieren |
+| Steam ändert gerade die Dateien des Spiels | angehalten |
+| Steam hat ein Update nur vorgemerkt | Start mit Profil, festgelegte DLLs werden wie immer geprüft |
 | DLL-Wechsel läuft gerade | wartet bis zu drei Sekunden, dann angehalten |
 | Früherer DLL-Wechsel unterbrochen | angehalten, unter **Sicherungen** abschließen |
 | Startoption unvollständig oder Spielprogramm nicht gefunden | angehalten |
@@ -98,9 +110,9 @@ Für die Rückkehr zum Original genügt es meist, ein Profil ohne DLL-Auswahl zu
 
 Nach einem Abbruch **Sicherungen** öffnen. Ein unterbrochener Vorgang ist gelb markiert und hält den Spielstart an. Zwei Wege führen heraus:
 
-- **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien.
+- **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien. Während Steam die Dateien des Spiels ändert, wartet die Wiederherstellung. Ein nur vorgemerktes Update stört sie nicht.
 - **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel deinstalliert wurde. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
 
-Steht ein Vorgang auf „Vorbereitung“, endete er vor dem ersten Wechsel. Die Spieldateien sind dann unverändert, es ist nichts zu tun.
+Steht ein Vorgang auf „Durch spätere Wechsel erledigt“, ist die Datei danach zum Original zurückgekehrt oder durch ein Spielupdate ersetzt worden. Er lässt sich nicht mehr zurücknehmen, damit keine neuere Spieldatei überschrieben wird. Steht ein Vorgang auf „Vorbereitung“, endete er vor dem ersten Wechsel. Die Spieldateien sind dann unverändert, es ist nichts zu tun.
 
 Vor einer Deinstallation zuerst die gewünschten Originale wiederherstellen und den Profilstarter aus den Steam-Optionen entfernen. Dann die Binärdatei `~/.local/bin/dlss-manager` entfernen, außerdem unter dem Benutzer-Datenverzeichnis den Menüeintrag `applications/dlss-manager.desktop`, das Symbol `icons/hicolor/scalable/apps/dlss-manager.svg` und den Ordner `doc/dlss-manager/` mit den Lizenztexten. Die Sicherungen gesondert aufbewahren.

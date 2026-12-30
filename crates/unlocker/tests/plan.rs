@@ -4,6 +4,7 @@ use common::*;
 use gpu_unlocker::text::Lang;
 use gpu_unlocker::upstream::Proof;
 use gpu_unlocker::*;
+use std::path::Path;
 use std::process::Command;
 
 const OWN: &str = "/etc/default/grub.d/zz-gpu-unlock.cfg";
@@ -74,8 +75,9 @@ fn debian() {
         lines(&plan.steps),
         [
             "apt-get install -y git make python3 xz-utils linux-headers-6.17.0-20-generic".into(),
-            format!("git clone --no-checkout https://github.com/Zagitta/gpu-unlock {dir}"),
-            "git checkout -B pinned 7eb51bccae0a0b7e599e084d971170e9a1e82d0c".into(),
+            format!("git init {dir}"),
+            "git fetch https://github.com/Zagitta/gpu-unlock 7eb51bccae0a0b7e599e084d971170e9a1e82d0c".into(),
+            "git checkout -f -B pinned 7eb51bccae0a0b7e599e084d971170e9a1e82d0c".into(),
             format!("make inputs INPUTS={dir}-inputs"),
             "sha256sum -c -".into(),
             format!("make install-deb INPUTS={dir}-inputs"),
@@ -86,7 +88,7 @@ fn debian() {
             "systemctl reboot".into(),
         ]
     );
-    let build = &plan.steps[5];
+    let build = &plan.steps[6];
     assert_eq!(build.privilege, Privilege::AsksItself);
     assert_eq!(build.command.as_ref().unwrap().cwd.as_deref(), Some(dir));
     assert!(plan.steps.last().unwrap().reboot);
@@ -108,7 +110,7 @@ fn debian() {
             "by hand",
             "rm -f /etc/default/grub.d/zz-gpu-unlock.cfg",
             "update-grub",
-            "apt-get remove -y gpu-unlock-dkms gpu-unlock-firmware",
+            "dpkg --remove gpu-unlock-dkms gpu-unlock-firmware",
             "systemctl reboot",
             "by hand",
         ]
@@ -117,6 +119,7 @@ fn debian() {
     let script = render_script(&plan, Phase::Apply, Lang::De);
     assert!(script.contains("noch nie ausprobiert"));
     assert!(render_script(&plan, Phase::Apply, Lang::En).contains("never tried"));
+    assert!(script.contains(&format!("den Ordner {dir}-inputs löschen")));
     // The restart is announced, not run.
     assert!(script.lines().all(|l| !l.starts_with("sudo systemctl")));
 }
@@ -236,7 +239,7 @@ fn fedora() {
         lines(&off.steps),
         [
             remove,
-            "dnf remove -y gpu-unlock-dkms gpu-unlock-firmware",
+            "sh -c rpm -q gpu-unlock-dkms >/dev/null 2>&1 || exit 0; exec dnf remove -y gpu-unlock-dkms gpu-unlock-firmware",
             "systemctl reboot"
         ]
     );
@@ -291,7 +294,8 @@ fn turing_and_conflict() {
     let on = plan(&m.scan(), &wanted).unwrap();
     let steps = lines(&on.steps);
     assert!(
-        steps.contains(&"git checkout -B pinned 417f333263ff169e8f449c931b70db9dfd7b8ef4".into())
+        steps
+            .contains(&"git checkout -f -B pinned 417f333263ff169e8f449c931b70db9dfd7b8ef4".into())
     );
     assert!(steps.contains(&"make install-deb".into()));
     assert!(written(&on.steps).contains("turing_unlock.targets=0000:01:00.0"));
@@ -475,4 +479,115 @@ fn finished_install_is_not_repeated() {
     let on = enable(&m, AMPERE);
     assert_eq!(on.steps.len(), 4);
     assert!(!lines(&on.undo).iter().any(|l| l.contains("remove")));
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{args:?}: {error}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Runs the rendered fetch steps repeatedly against a throwaway repository.
+#[test]
+fn fetching_can_be_repeated() {
+    let m = Machine::example();
+    m.dir("upstream");
+    let upstream = m.path("upstream");
+    git(&upstream, &["init", "-q", "-b", "main"]);
+    let commit = |text: &str| {
+        m.write("upstream/file", text);
+        git(&upstream, &["add", "file"]);
+        git(&upstream, &["commit", "-q", "-m", text]);
+        git(&upstream, &["rev-parse", "HEAD"])
+    };
+    commit("first");
+    let pinned = commit("pinned");
+    commit("newer");
+
+    let mut wanted = request(ENABLE, AMPERE);
+    wanted.source_dir = m.path("src").display().to_string();
+    let mut p = plan(&m.scan(), &wanted).unwrap();
+    p.steps.retain(|s| {
+        matches!(
+            s.kind,
+            StepKind::CreateSourceDir | StepKind::FetchSource | StepKind::CheckoutPinnedCommit
+        )
+    });
+    assert_eq!(p.steps.len(), 3);
+    let original = p.upstream.clone().unwrap();
+    let script = render_script(&p, Phase::Apply, Lang::De)
+        .replace(&original.url, &format!("file://{}", upstream.display()))
+        .replace(&original.commit, &pinned)
+        // The check for root would stop the test in a container.
+        .replace("exit 1", ":");
+    let run = || {
+        let out = Command::new("sh")
+            .args(["-c", &script])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{error}\n{script}");
+    };
+    let checkout = m.path("src/gpu-unlock-7eb51bc");
+    let check = || {
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), pinned);
+        assert_eq!(git(&checkout, &["status", "--porcelain"]), "");
+        assert_eq!(git(&checkout, &["rev-list", "--count", "HEAD"]), "2");
+    };
+    run();
+    check();
+    run();
+    check();
+    // An aborted checkout: no index and files that differ.
+    std::fs::remove_file(checkout.join(".git/index")).unwrap();
+    std::fs::write(checkout.join("file"), "half").unwrap();
+    run();
+    check();
+
+    // makepkg clones a mirror of the checkout and builds from origin/HEAD.
+    let url = format!("file://{}", checkout.display());
+    git(m.root(), &["clone", "-q", "--mirror", &url, "mirror"]);
+    git(m.root(), &["clone", "-q", "mirror", "work"]);
+    assert_eq!(git(&m.path("work"), &["rev-parse", "origin/HEAD"]), pinned);
+}
+
+/// Fedora and Arch, with stand-ins for the package tools.
+#[test]
+fn removing_packages_can_be_repeated() {
+    use std::os::unix::fs::PermissionsExt;
+    for (id, query, remove) in [("fedora", "rpm", "dnf"), ("arch", "pacman", "pacman")] {
+        let m = Machine::example();
+        m.write("etc/os-release", format!("ID={id}\n"));
+        let undo = enable(&m, AMPERE).undo;
+        let step = undo.iter().find(|s| s.kind == StepKind::RemovePackages);
+        let argv = &step.unwrap().command.as_ref().unwrap().argv;
+        let tool = format!(
+            "#!/bin/sh\ncd '{}'\ncase \"$1\" in\n-q|-Qq) test -e installed ;;\n*) echo \"$@\" >> log; rm installed ;;\nesac\n",
+            m.root().display()
+        );
+        for name in [query, remove] {
+            let file = format!("bin/{name}");
+            m.write(&file, &tool);
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(m.path(&file), mode).unwrap();
+        }
+        m.write("installed", "");
+        let path = format!("{}:/usr/bin:/bin", m.path("bin").display());
+        for _ in 0..2 {
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]).env("PATH", &path);
+            assert!(command.status().unwrap().success());
+        }
+        let log = std::fs::read_to_string(m.path("log")).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.ends_with("gpu-unlock-dkms gpu-unlock-firmware\n"));
+    }
 }

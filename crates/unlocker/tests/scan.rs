@@ -930,3 +930,27 @@ fn live_scan_works() {
     assert!(report.taken_at > 1_700_000_000);
     assert!(!report.host.kernel.is_empty());
 }
+
+/// Files as on Ubuntu 26.04, where both tools are installed.
+#[test]
+fn dracut_is_recognized_next_to_initramfs_tools() {
+    let m = Machine::new();
+    let pci = "0000:01:00.0";
+    m.card(pci, 0x1e07, "nvidia");
+    m.write("usr/sbin/mkinitramfs", "");
+    m.write("usr/bin/dracut", "");
+    for (text, dracut) in [
+        ("# adapted for dracut\n", true),
+        ("mkinitramfs -o\n", false),
+    ] {
+        m.write("usr/sbin/update-initramfs", text);
+        let report = m.scan();
+        let turing = unlock(&report, pci, UnlockId::TuringUnlock);
+        assert_eq!(turing.hurdles.contains(&Hurdle::DracutNotCovered), dracut);
+        assert!(
+            !gpu(&report, pci)
+                .hurdles
+                .contains(&Hurdle::DracutNotCovered)
+        );
+    }
+}

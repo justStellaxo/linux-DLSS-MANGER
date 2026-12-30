@@ -200,7 +200,7 @@ pub(crate) struct Context<'a> {
     log: Log,
     views: Vec<ModuleView>,
     pub smi: BTreeMap<String, SmiCard>,
-    dracut_only: bool,
+    dracut: bool,
 }
 
 pub fn scan(sources: &Sources) -> Report {
@@ -281,16 +281,18 @@ fn context(sources: &Sources, smi: BTreeMap<String, SmiCard>) -> Context<'_> {
         invalid_targets: Vec::new(),
         kernel,
     };
-    let dracut_only = host.distribution.family == Family::Debian
+    // Ubuntu 26.04 has mkinitramfs as well; there update-initramfs comes from
+    // the dracut package and calls dracut.
+    let dracut = host.distribution.family == Family::Debian
         && root.join("usr/bin/dracut").exists()
-        && !root.join("usr/sbin/mkinitramfs").exists();
+        && read(root.join("usr/sbin/update-initramfs")).is_none_or(|t| t.contains("dracut"));
     Context {
         sources,
         host,
         log,
         views,
         smi,
-        dracut_only,
+        dracut,
     }
 }
 
@@ -868,7 +870,7 @@ fn install_hurdles(context: &Context, view: &ModuleView, hurdles: &mut Vec<Hurdl
     } else if host.distribution.image_based {
         hurdles.push(Hurdle::ImageBasedSystem);
     }
-    if view.unlocker == Unlocker::TuringUnlock && context.dracut_only {
+    if view.unlocker == Unlocker::TuringUnlock && context.dracut {
         hurdles.push(Hurdle::DracutNotCovered);
     }
 }

@@ -72,21 +72,20 @@ fn command(command: &CommandLine, privilege: Privilege) -> String {
 }
 
 fn step(out: &mut String, step: &Step, number: usize, phase: Phase, lang: Lang) {
-    let text = step.kind.text(lang);
-    out.push('\n');
-    comment(out, &format!("{number}. {text}"));
     let line = step
         .command
         .as_ref()
         .filter(|c| !c.argv.is_empty())
         .map(|c| command(c, step.privilege));
-    let say = |text: &str| format!("printf '%s\\n' {}\n", quote(text));
+    // Printed, not only a comment: after an error the last heading tells which
+    // step failed and what to do.
+    let heading = format!("{number}. {}", step.kind.text(lang));
+    out.push_str(&format!("\nsay {}\n", quote(&heading)));
     if step.reboot || step.manual {
         // The script neither restarts the machine nor guesses that something
         // was done by hand.
-        out.push_str(&say(&format!("{number}. {text}")));
         if let Some(line) = line {
-            out.push_str(&say(&format!("  {line}")));
+            out.push_str(&format!("printf '%s\\n' {}\n", quote(&format!("  {line}"))));
         }
         if step.manual {
             let prompt = quote(&format!("{} ", Label::Continue.text(lang)));
@@ -133,7 +132,7 @@ pub fn render_script(plan: &Plan, phase: Phase, lang: Lang) -> String {
             }
         }
     }
-    out.push_str("set -eu\n");
+    out.push_str("set -eu\nsay() { printf '\\n%s\\n' \"$1\"; }\n");
     out.push_str(&format!(
         "if [ \"$(id -u)\" -eq 0 ]; then\n  printf '%s\\n' {} >&2\n  exit 1\nfi\n",
         quote(&Label::NotAsRoot.text(lang))

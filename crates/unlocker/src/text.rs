@@ -623,6 +623,11 @@ impl Text for StepKind {
                 "Secure Boot ist an: Den Schlüssel, mit dem DKMS Module signiert, mit mokutil eintragen und beim nächsten Start bestätigen. Ist er für den NVIDIA-Treiber schon eingetragen, ist nichts zu tun",
                 "Secure Boot is on: enroll the key that DKMS signs modules with using mokutil and confirm it at the next boot. Nothing to do if it is already enrolled for the NVIDIA driver"
             ),
+            Self::CreateSourceDir => say!(
+                lang,
+                "Ordner für den Quelltext anlegen",
+                "Create the folder for the source"
+            ),
             Self::FetchSource => say!(
                 lang,
                 "Quelltext des Projekts holen",
@@ -638,10 +643,10 @@ impl Text for StepKind {
                 "NVIDIA-Dateien herunterladen, die der Bau braucht",
                 "Download the NVIDIA files the build needs"
             ),
-            Self::CheckInputs => say!(
+            Self::CheckInputs { dir } => say!(
                 lang,
-                "Prüfsummen der NVIDIA-Dateien vergleichen",
-                "Compare the checksums of the NVIDIA files"
+                "Prüfsummen der NVIDIA-Dateien vergleichen. Passt eine nicht, den Ordner {dir} löschen und von vorn beginnen, sonst wird die falsche Datei wieder benutzt",
+                "Compare the checksums of the NVIDIA files. If one does not match, delete the folder {dir} and start over, otherwise the wrong file is used again"
             ),
             Self::BuildAndInstall => say!(
                 lang,

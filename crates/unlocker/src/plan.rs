@@ -90,10 +90,14 @@ pub enum StepKind {
     InstallBuildTools,
     InstallKernelHeaders,
     EnrollSigningKey,
+    CreateSourceDir,
     FetchSource,
     CheckoutPinnedCommit,
     FetchInputs,
-    CheckInputs,
+    /// Files with a wrong sum stay in `dir` and upstream does not replace them.
+    CheckInputs {
+        dir: String,
+    },
     BuildAndInstall,
     BuildByHand {
         url: String,
@@ -453,14 +457,15 @@ impl Module<'_> {
         if host.secure_boot == SecureBoot::On {
             steps.push(by_hand(StepKind::EnrollSigningKey));
         }
-        steps.push(run(
-            StepKind::FetchSource,
-            user,
-            &["git", "clone", "--no-checkout", &upstream.url, &dir],
-        ));
+        // Not `git clone`, which refuses a second run in the same directory. The
+        // whole history, because makepkg clones this repository again.
+        steps.push(run(StepKind::CreateSourceDir, user, &["git", "init", &dir]));
+        let fetch = ["git", "fetch", &upstream.url, &upstream.commit];
+        steps.push(run(StepKind::FetchSource, user, &fetch).cwd(&dir));
         // A branch, not a detached commit: makepkg clones the checkout and
-        // builds from its default branch.
-        let checkout = ["git", "checkout", "-B", "pinned", &upstream.commit];
+        // builds from its default branch. Forced, so that remains of an aborted
+        // run do not get in the way.
+        let checkout = ["git", "checkout", "-f", "-B", "pinned", &upstream.commit];
         steps.push(run(StepKind::CheckoutPinnedCommit, user, &checkout).cwd(&dir));
         let Some(target) = install_target(family) else {
             steps.push(by_hand(StepKind::BuildByHand {
@@ -477,9 +482,15 @@ impl Module<'_> {
             let variable = format!("INPUTS={inputs}");
             steps.push(run(StepKind::FetchInputs, user, &["make", "inputs", &variable]).cwd(&dir));
             steps.push(
-                run(StepKind::CheckInputs, user, &["sha256sum", "-c", "-"])
-                    .cwd(&inputs)
-                    .stdin(GPU_UNLOCK_INPUT_SUMS.into()),
+                run(
+                    StepKind::CheckInputs {
+                        dir: inputs.clone(),
+                    },
+                    user,
+                    &["sha256sum", "-c", "-"],
+                )
+                .cwd(&inputs)
+                .stdin(GPU_UNLOCK_INPUT_SUMS.into()),
             );
             build.push(variable);
         }

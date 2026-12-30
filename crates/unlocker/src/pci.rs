@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(chip(0x1b80), None);
     }
 
-    /// Skipped where the system has no pci.ids.
+    /// The tables follow one version of pci.ids, so others are skipped.
     #[test]
     fn agrees_with_every_nvidia_entry_in_pci_ids() {
         let Ok(raw) = std::fs::read("/usr/share/misc/pci.ids") else {
@@ -210,6 +210,10 @@ mod tests {
             return;
         };
         let ids = String::from_utf8_lossy(&raw);
+        if !ids.lines().take(20).any(|l| l.contains("2026.02.12")) {
+            eprintln!("skipped: another version of pci.ids");
+            return;
+        }
         let mut checked = 0;
         let nvidia = ids
             .lines()

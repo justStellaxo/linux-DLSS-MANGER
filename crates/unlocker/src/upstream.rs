@@ -204,18 +204,22 @@ pub(crate) fn build_tools(family: Family, kernel: &str) -> Option<Vec<String>> {
     Some(argv.into_iter().map(String::from).collect())
 }
 
+/// Succeeds as well if the packages are not installed, so that the way back can
+/// be repeated.
 pub(crate) fn remove_packages(family: Family, unlocker: Unlocker) -> Option<Vec<String>> {
-    let command: &[&str] = match family {
-        Family::Debian => &["apt-get", "remove", "-y"],
-        Family::Fedora => &["dnf", "remove", "-y"],
-        Family::Arch => &["pacman", "-R"],
-        Family::Other => return None,
+    let [dkms, firmware] = unlocker.packages();
+    let guarded = |query: &str, remove: &str| {
+        let script =
+            format!("{query} {dkms} >/dev/null 2>&1 || exit 0; exec {remove} {dkms} {firmware}");
+        ["sh", "-c", &script].map(String::from).to_vec()
     };
-    Some(
-        command
-            .iter()
-            .map(|s| s.to_string())
-            .chain(unlocker.packages())
-            .collect(),
-    )
+    Some(match family {
+        // Unlike apt-get, dpkg does not fail for packages it does not know.
+        Family::Debian => ["dpkg", "--remove", &dkms, &firmware]
+            .map(String::from)
+            .to_vec(),
+        Family::Fedora => guarded("rpm -q", "dnf remove -y"),
+        Family::Arch => guarded("pacman -Qq", "pacman -R"),
+        Family::Other => return None,
+    })
 }

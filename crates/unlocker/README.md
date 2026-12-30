@@ -10,7 +10,7 @@ Als Git-Abhängigkeit mit festem Stand:
 
 ```toml
 [dependencies]
-gpu-unlocker = { git = "https://github.com/<besitzer>/<repository>", rev = "<voller Commit-Hash>" }
+gpu-unlocker = { git = "https://github.com/justStellaxo/linux-DLSS-MANGER", rev = "<voller Commit-Hash>" }
 ```
 
 ## Beispiel

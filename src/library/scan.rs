@@ -18,6 +18,42 @@ pub struct Finding {
     pub path: PathBuf,
     pub text: String,
 }
+/// Why a part of the folder was not searched.
+#[derive(Clone, Copy)]
+enum Gap {
+    Missing,
+    Unreadable,
+    TooMany,
+    LinkedFolder,
+    LinkedFile,
+}
+impl Gap {
+    /// What is wrong and what helps.
+    fn text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Missing => (
+                "Ordner fehlt",
+                "Lösung: Das Laufwerk mit dem Spiel einhängen. Ist das Spiel umgezogen oder deinstalliert, unter „Spiele“ neu suchen.",
+            ),
+            Self::Unreadable => (
+                "Nicht lesbar",
+                "Lösung: Im Dateimanager die Zugriffsrechte prüfen. Dein Benutzer muss den Ordner öffnen und seine Dateien lesen dürfen. Danach „Neu prüfen“ wählen.",
+            ),
+            Self::TooMany => (
+                "Zu viele Dateien, die Suche wurde abgebrochen bei",
+                "Lösung: Unter „Spiele“ nur den Ordner dieses einen Spiels hinzufügen, nicht einen Ordner mit mehreren Spielen.",
+            ),
+            Self::LinkedFolder => (
+                "Verknüpfter Ordner führt aus dem Spiel heraus und wurde nicht geprüft",
+                "Lösung: Die Verknüpfung entfernen und den Ordner selbst in das Spiel legen. Danach „Neu prüfen“ wählen.",
+            ),
+            Self::LinkedFile => (
+                "DLSS-Datei ist eine Verknüpfung oder Sonderdatei",
+                "Lösung: An dieser Stelle muss die Datei selbst liegen. Meist genügt es, die Verknüpfung zu löschen und im Launcher die Spieldateien prüfen zu lassen.",
+            ),
+        }
+    }
+}
 #[derive(Default, Debug)]
 pub struct Inventory {
     /// Files the manager can swap.
@@ -52,6 +88,10 @@ impl Inventory {
             .chain(self.update.reason().map(String::from))
             .collect()
     }
+    /// What the user can do instead of changing files.
+    pub fn advice(&self) -> Option<&'static str> {
+        (!self.protected.is_empty()).then_some(anticheat::ADVICE)
+    }
     fn block(&mut self, vendor: &str, path: &Path, text: String) {
         if !self.protected.iter().any(|v| v == vendor) {
             self.protected.push(vendor.into())
@@ -63,12 +103,18 @@ impl Inventory {
             })
         }
     }
-    fn gap(&mut self, path: &Path, text: &str) {
+    /// Names the place, and at the first one of its kind also the way out.
+    fn gap(&mut self, path: &Path, gap: Gap) {
         self.incomplete = true;
         if self.incomplete_by.len() < SHOWN {
+            let (what, fix) = gap.text();
+            let mut text = format!("Unvollständige Prüfung. {what}: {}", path.display());
+            if !self.incomplete_by.iter().any(|f| f.text.ends_with(fix)) {
+                text += &format!("\n{fix}")
+            }
             self.incomplete_by.push(Finding {
                 path: path.into(),
-                text: format!("{text}: {}", path.display()),
+                text,
             })
         }
     }
@@ -141,24 +187,32 @@ impl Walk<'_> {
         let mut remaining = self.limit;
         let mut stack = vec![base.to_owned()];
         while let Some(dir) = stack.pop() {
-            let Ok(iter) = fs::read_dir(&dir) else {
-                self.inv.gap(&dir, "Ordner nicht lesbar");
-                continue;
+            let iter = match fs::read_dir(&dir) {
+                Ok(iter) => iter,
+                Err(e) => {
+                    let missing = e.kind() == std::io::ErrorKind::NotFound;
+                    let gap = if missing {
+                        Gap::Missing
+                    } else {
+                        Gap::Unreadable
+                    };
+                    self.inv.gap(&dir, gap);
+                    continue;
+                }
             };
             for entry in iter {
                 if remaining == 0 {
-                    self.inv
-                        .gap(&dir, "Zu viele Dateien, die Suche wurde abgebrochen bei");
+                    self.inv.gap(&dir, Gap::TooMany);
                     return;
                 }
                 remaining -= 1;
                 let Ok(e) = entry else {
-                    self.inv.gap(&dir, "Ordner nicht vollständig lesbar");
+                    self.inv.gap(&dir, Gap::Unreadable);
                     continue;
                 };
                 let path = e.path();
                 let Ok(t) = e.file_type() else {
-                    self.inv.gap(&path, "Eintrag nicht lesbar");
+                    self.inv.gap(&path, Gap::Unreadable);
                     continue;
                 };
                 let name = e.file_name().to_string_lossy().to_lowercase();
@@ -175,10 +229,7 @@ impl Walk<'_> {
                     // Folders inside the searched area are visited under their real path, once.
                     let known = path.canonicalize().is_ok_and(|p| self.inside(&p));
                     if !known && !wine_link(&path) {
-                        self.inv.gap(
-                            &path,
-                            "Verknüpfter Ordner führt aus dem Spiel heraus und wurde nicht geprüft",
-                        )
+                        self.inv.gap(&path, Gap::LinkedFolder)
                     }
                 }
                 if own && !linked_dir {
@@ -192,8 +243,7 @@ impl Walk<'_> {
         if known.is_some() && regular {
             self.inv.dlls.push(path)
         } else if known.is_some_and(|k| family(k) == Family::Dlss) {
-            self.inv
-                .gap(&path, "DLSS-Datei ist eine Verknüpfung oder Sonderdatei")
+            self.inv.gap(&path, Gap::LinkedFile)
         } else if name == "nvngx_dlssnr.dll" || name.starts_with("sl.") && name.ends_with(".dll") {
             self.inv.mods.push(name);
             self.inv.extras.push(Finding {
@@ -368,6 +418,7 @@ mod tests {
             assert_eq!(inv.protected, ["Easy Anti-Cheat"], "{start}");
             assert!(inv.blocked_by[0].path.ends_with("T/EasyAntiCheat"));
             assert!(inv.reasons()[0].contains("außerhalb"));
+            assert!(inv.advice().unwrap().contains("Grafikmenü"));
         }
     }
     #[test]
@@ -417,9 +468,17 @@ mod tests {
         let inv = h.scan("Games/T");
         assert!(inv.incomplete);
         assert!(inv.incomplete_by[0].path.ends_with("T/mods"));
+        symlink(h.path().join("extern"), game.join("mods2")).unwrap();
+        // Every place is named, the way out only once.
+        let reasons = h.scan("Games/T").reasons();
+        assert!(reasons.iter().all(|r| r.starts_with("Unvollständige")));
+        let fixes = reasons.iter().filter(|r| r.contains("Lösung")).count();
+        assert_eq!((reasons.len(), fixes), (2, 1));
         fs::remove_file(game.join("mods")).unwrap();
+        fs::remove_file(game.join("mods2")).unwrap();
         symlink("fehlt", game.join(NAMES[0])).unwrap();
         let inv = h.scan("Games/T");
+        assert!(inv.reasons()[0].contains(NAMES[0]) && inv.advice().is_none());
         assert!(inv.incomplete && inv.incomplete_by[0].path.ends_with(NAMES[0]));
     }
     #[test]
@@ -484,7 +543,8 @@ mod tests {
         }
         let inv = scan(&h.path().join("Games/T"), &h.path(), false, 10);
         assert!(inv.incomplete && inv.reasons()[0].contains("Zu viele Dateien"));
-        assert!(h.scan("Games/gibt-es-nicht").incomplete);
+        let gone = h.scan("Games/gibt-es-nicht");
+        assert!(gone.incomplete && gone.reasons()[0].contains("Laufwerk"));
     }
     #[test]
     fn steam_list_update_state_and_prefix() {

@@ -112,6 +112,9 @@ pub fn app(id: u32) -> impl Iterator<Item = (&'static str, Option<&'static Rule>
     })
 }
 
+/// What a player can still do in a protected game.
+pub const ADVICE: &str = "Was hier trotzdem geht: DLSS, Ray Reconstruction und Frame Generation im Grafikmenü des Spiels einstellen. Dabei ändert sich keine Spieldatei. Neuere DLSS-Dateien bringt bei solchen Spielen nur ein Update des Spiels. Nicht das Anti-Cheat entfernen, um die Sperre zu umgehen.";
+
 #[cfg(test)]
 pub fn all() -> &'static [Rule] {
     &RULES

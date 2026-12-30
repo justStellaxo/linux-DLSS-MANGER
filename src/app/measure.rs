@@ -17,21 +17,22 @@ pub(super) struct Measure {
     stable: bool,
     confirmed: bool,
     pending: bool,
-    failed: bool,
+    /// Why the stored runs cannot be read.
+    failed: Option<String>,
     base: f64,
     after: f64,
     precision: usize,
 }
 impl Measure {
     pub fn load(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
-        *self = Self {
-            failed: true,
-            ..Default::default()
-        };
-        if path.exists() {
-            self.runs = storage::load(path)?;
+        *self = Self::default();
+        match bench::load(path) {
+            Ok(runs) => self.runs = runs,
+            Err(e) => {
+                self.failed = Some(format!("{e:#}"));
+                return Err(e);
+            }
         }
-        self.failed = false;
         Ok(())
     }
     pub fn compute(&mut self, ui: &mut Ui) {
@@ -95,11 +96,23 @@ impl Manager {
         let path = self.runs_path(g);
         let system = system_key(g, sys);
         let m = &mut self.measure;
-        if m.failed {
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                "Messdatei nicht lesbar. Keine Änderung möglich.",
-            );
+        if let Some(why) = &m.failed {
+            let mut new = false;
+            card(ui, |ui| {
+                ui.colored_label(Color32::LIGHT_RED, why);
+                ui.monospace(path.display().to_string());
+                ui.label("Die App überschreibt diese Datei nicht. Für neue Messungen kannst du sie beiseitelegen. Sie bleibt dann im selben Ordner erhalten und endet auf .bad.");
+                new = ui.button("Datei beiseitelegen und neu beginnen").clicked();
+            });
+            if new {
+                self.message = match storage::set_aside(&path).and_then(|kept| {
+                    self.measure.load(&path)?;
+                    Ok(kept)
+                }) {
+                    Ok(kept) => format!("Alte Messdatei aufbewahrt: {}", kept.display()),
+                    Err(e) => format!("{e:#}"),
+                }
+            }
             return;
         }
         let mut requested = None;
@@ -150,7 +163,6 @@ impl Manager {
             ui.weak("Die Messstelle hängt von der Layer-Reihenfolge ab. FPS messen keine Eingabelatenz.");
         });
         if let Some(files) = requested {
-            let mut rows = m.runs.clone();
             let (dlls, versions) = self.versions.snapshot();
             let mut profile = self.editor.draft.clone();
             profile.dlls = if profile.runtime == 0 {
@@ -168,15 +180,10 @@ impl Manager {
             m.pending = true;
             self.work(ui, move || {
                 let result = (|| -> anyhow::Result<Vec<Run>> {
+                    let mut new = Vec::new();
                     for f in files {
                         let stats = bench::import(&f)?;
-                        anyhow::ensure!(
-                            !rows
-                                .iter()
-                                .any(|r| r.stats.fingerprint == stats.fingerprint),
-                            "Eine identische Messung ist bereits gespeichert. Import abgebrochen."
-                        );
-                        rows.push(Run {
+                        new.push(Run {
                             profile: profile.clone(),
                             name: name.clone(),
                             scene: scene.clone(),
@@ -189,10 +196,9 @@ impl Manager {
                             versions: versions.clone(),
                         });
                     }
-                    storage::save(&path, &rows)?;
-                    Ok(rows)
+                    bench::add(&path, new)
                 })();
-                Event::Measured(path, result.map_err(|e| e.to_string()))
+                Event::Measured(path, result.map_err(|e| format!("{e:#}")))
             });
             return;
         }
@@ -277,8 +283,12 @@ fn stored_runs_load_and_still_belong_to_the_same_driver() {
         "point":1,"notes":"","stable":true,
         "stats":{"n":100,"avg":70.0,"low":45.0,"p99":16.0,"peak":null,"fingerprint":"a"},
         "date":"2026-12-29 10:00 UTC","versions":"SR 310.9"}]"#;
-    std::fs::write(&file, old).unwrap();
     let mut measure = Measure::default();
+    std::fs::write(&file, &old[..99]).unwrap();
+    assert!(measure.load(&file).is_err());
+    let why = measure.failed.as_ref().unwrap();
+    assert!(why.contains("unvollständig"), "{why}");
+    std::fs::write(&file, old).unwrap();
     measure.load(&file).unwrap();
     let game = Game {
         runner: String::new(),

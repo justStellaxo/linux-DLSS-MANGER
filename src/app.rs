@@ -363,7 +363,7 @@ impl Manager {
         if self.game.as_ref().is_none_or(|g| g.root != dir) {
             self.versions.reset();
             if let Err(e) = self.measure.load(&self.runs_path(&game)) {
-                self.message = e.to_string()
+                self.message = format!("{e:#}")
             }
             if let Err(e) = self.editor.load(&self.root, &game) {
                 self.message = format!("{e:#}")

@@ -1,7 +1,7 @@
-use crate::{catalog, profile::Profile};
+use crate::{catalog, profile::Profile, storage};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stats {
@@ -129,7 +129,29 @@ pub fn recommendation(groups: &[Group], point: usize) -> bool {
         && first.low >= second.low * 0.97
         && valid.all(|g| first.min > g.max)
 }
-pub fn import(path: &std::path::Path) -> Result<Stats> {
+/// The stored runs of a game, none if there is no file yet.
+pub fn load(path: &Path) -> Result<Vec<Run>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        _ => storage::load(path).context("Gespeicherte Messungen nicht lesbar"),
+    }
+}
+/// Adds runs to what the file holds now. A damaged file is never overwritten.
+pub fn add(path: &Path, new: Vec<Run>) -> Result<Vec<Run>> {
+    let mut runs = load(path)?;
+    for run in new {
+        ensure!(
+            !runs
+                .iter()
+                .any(|r| r.stats.fingerprint == run.stats.fingerprint),
+            "Eine identische Messung ist bereits gespeichert. Import abgebrochen."
+        );
+        runs.push(run)
+    }
+    storage::save(path, &runs)?;
+    Ok(runs)
+}
+pub fn import(path: &Path) -> Result<Stats> {
     let f = std::fs::File::open(path)?;
     ensure!(f.metadata()?.is_file(), "Keine reguläre CSV-Datei");
     use std::io::Read;
@@ -156,29 +178,52 @@ mod tests {
         assert!((s.avg - 91.74).abs() < 0.01);
         assert!(parse(b"fps,frametime\n1,NaN").is_err())
     }
+    fn run(n: usize) -> Run {
+        Run {
+            profile: Profile::preset(n % 2),
+            name: "Test".into(),
+            scene: "a".into(),
+            system: "b".into(),
+            point: 1,
+            notes: String::new(),
+            stable: true,
+            date: String::new(),
+            versions: String::new(),
+            stats: Stats {
+                n: 100,
+                avg: 70.,
+                low: 45.,
+                p99: 16.,
+                peak: None,
+                fingerprint: n.to_string(),
+            },
+        }
+    }
+    #[test]
+    fn stored_runs_are_never_overwritten() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("runs/a.json");
+        assert!(load(&file).unwrap().is_empty());
+        add(&file, vec![run(0)]).unwrap();
+        // Another window has added a run in the meantime.
+        assert_eq!(add(&file, vec![run(1), run(2)]).unwrap().len(), 3);
+        assert!(add(&file, vec![run(3), run(1)]).is_err());
+        assert_eq!(load(&file).unwrap().len(), 3);
+        let whole = std::fs::read(&file).unwrap();
+        let half = &whole[..whole.len() / 2];
+        std::fs::write(&file, half).unwrap();
+        let e = format!("{:#}", add(&file, vec![run(3)]).unwrap_err());
+        assert!(e.contains("unvollständig"), "{e}");
+        assert_eq!(std::fs::read(&file).unwrap(), half);
+        let kept = storage::set_aside(&file).unwrap();
+        assert_eq!(add(&file, vec![run(3)]).unwrap().len(), 1);
+        assert_eq!(std::fs::read(kept).unwrap(), half);
+    }
     #[test]
     fn only_compare_repeated_stable_runs() {
         let mut runs = Vec::new();
         for n in 0..6 {
-            let mut r = Run {
-                profile: Profile::preset(n % 2),
-                name: "Test".into(),
-                scene: "a".into(),
-                system: "b".into(),
-                point: 1,
-                notes: String::new(),
-                stable: true,
-                date: String::new(),
-                versions: String::new(),
-                stats: Stats {
-                    n: 100,
-                    avg: 70.,
-                    low: 45.,
-                    p99: 16.,
-                    peak: None,
-                    fingerprint: n.to_string(),
-                },
-            };
+            let mut r = run(n);
             if n % 2 == 1 {
                 r.stats.avg = 90.
             }

@@ -17,6 +17,9 @@ pub(super) fn findings(ui: &mut Ui, inv: &Inventory) {
             });
         }
     }
+    if let Some(advice) = inv.advice() {
+        ui.label(advice);
+    }
     for note in &inv.notes {
         ui.colored_label(Color32::YELLOW, note);
     }

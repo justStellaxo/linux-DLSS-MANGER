@@ -32,8 +32,38 @@ pub fn save(path: &std::path::Path, value: &impl serde::Serialize) -> Result<()>
 }
 
 pub fn load<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T> {
-    let file = std::fs::File::open(path)?;
-    Ok(serde_json::from_reader(file)?)
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    let bytes = std::fs::read(path).map_err(|e| {
+        let why = match e.kind() {
+            NotFound => "Die Datei fehlt",
+            PermissionDenied => "Für die Datei fehlen die Leserechte",
+            _ => "Die Datei ist nicht lesbar",
+        };
+        anyhow::Error::new(e).context(why)
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!(damage(&bytes, &e)))
+}
+/// What is wrong with a file, without the English text of the parser.
+fn damage(bytes: &[u8], e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    if bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) {
+        return "Die Datei ist leer. Vermutlich wurde das Speichern unterbrochen, etwa durch einen Absturz oder ein volles Laufwerk".into();
+    }
+    let what = match e.classify() {
+        Category::Eof => {
+            "Die Datei ist unvollständig, ihr Ende fehlt. Vermutlich wurde das Speichern unterbrochen, etwa durch einen Absturz oder ein volles Laufwerk"
+        }
+        Category::Data => "Der Inhalt der Datei passt nicht zu dieser Version des DLSS Managers",
+        _ => "Die Datei ist beschädigt",
+    };
+    format!("{what} (Zeile {})", e.line())
+}
+/// Renames an unusable file, so that a new one can take its place. Nothing is deleted.
+pub fn set_aside(path: &std::path::Path) -> Result<PathBuf> {
+    let time = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%f");
+    let target = path.with_extension(format!("{time}.bad"));
+    std::fs::rename(path, &target)?;
+    Ok(target)
 }
 /// Copies `path` to `target` unless an earlier copy is already there.
 pub fn keep_copy(path: &std::path::Path, target: &std::path::Path) -> Result<()> {
@@ -53,4 +83,27 @@ fn roundtrip_and_replace() {
     save(&p, &vec![1, 2]).unwrap();
     save(&p, &vec![3]).unwrap();
     assert_eq!(load::<Vec<u8>>(&p).unwrap(), vec![3]);
+}
+#[test]
+fn damaged_files_are_explained_in_german() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("file.json");
+    let why = || format!("{:#}", load::<Vec<u8>>(&p).unwrap_err());
+    assert!(why().starts_with("Die Datei fehlt"));
+    for (content, part) in [
+        ("", "ist leer"),
+        ("\0\0\0", "ist leer"),
+        ("[1,\n2", "unvollständig, ihr Ende fehlt"),
+        ("[1,,2]", "ist beschädigt (Zeile 1)"),
+        ("{\"a\":1}", "passt nicht zu dieser Version"),
+    ] {
+        std::fs::write(&p, content).unwrap();
+        let text = why();
+        assert!(text.contains(part), "{text}");
+        let english = ["EOF", "expected", "line", "invalid"];
+        assert!(!english.iter().any(|w| text.contains(w)), "{text}");
+    }
+    let kept = set_aside(&p).unwrap();
+    assert!(!p.exists());
+    assert_eq!(std::fs::read(kept).unwrap(), b"{\"a\":1}");
 }

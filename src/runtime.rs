@@ -1,5 +1,5 @@
 //! Attribute mapped graphics libraries to an installation using the local process file list.
-use crate::{catalog, library};
+use crate::{catalog, flatpak, library};
 use std::{
     collections::BTreeSet,
     fs,
@@ -68,14 +68,24 @@ fn version(m: &Mapped, kind: usize, mounts: &str) -> String {
     }
 }
 
-fn mapped_files(maps: &str, game: &Path) -> Option<BTreeSet<Mapped>> {
+/// `aliases` are names for the game folder inside of a sandbox. Outside, another file may have them.
+fn mapped_files(maps: &str, game: &Path, aliases: &[PathBuf]) -> Option<BTreeSet<Mapped>> {
     let mut matched = false;
     let mut graphics = BTreeSet::new();
     for row in maps.lines() {
         let Some(start) = row.find('/') else { continue };
         let raw = &row[start..];
         let deleted = raw.ends_with(" (deleted)");
-        let path = Path::new(raw.strip_suffix(" (deleted)").unwrap_or(raw));
+        let mut path = PathBuf::from(raw.strip_suffix(" (deleted)").unwrap_or(raw));
+        // "7f00-7f01 r-xp 00000000 fd:01 1234 /path"
+        let mut info = row[..start].split_whitespace().skip(3);
+        let device = info.next().and_then(device).unwrap_or_default();
+        let inode = info.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if let Some(rel) = aliases.iter().find_map(|a| path.strip_prefix(a).ok())
+            && !path.metadata().is_ok_and(|m| m.ino() == inode)
+        {
+            path = game.join(rel)
+        }
         if path.starts_with(game) {
             matched = true
         }
@@ -83,7 +93,7 @@ fn mapped_files(maps: &str, game: &Path) -> Option<BTreeSet<Mapped>> {
             continue;
         };
         let name = file.to_ascii_lowercase();
-        if library::component(path).is_some()
+        if library::component(&path).is_some()
             || name.starts_with("libnvidia-ngx-")
             || name.starts_with("sl.")
             || [
@@ -100,12 +110,10 @@ fn mapped_files(maps: &str, game: &Path) -> Option<BTreeSet<Mapped>> {
             .iter()
             .any(|s| name.starts_with(s))
         {
-            // "7f00-7f01 r-xp 00000000 fd:01 1234 /path"
-            let mut info = row[..start].split_whitespace().skip(3);
             graphics.insert(Mapped {
-                path: path.to_owned(),
-                device: info.next().and_then(device).unwrap_or_default(),
-                inode: info.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+                path,
+                device,
+                inode,
                 deleted,
             });
         }
@@ -114,6 +122,7 @@ fn mapped_files(maps: &str, game: &Path) -> Option<BTreeSet<Mapped>> {
 }
 fn mapped_games(game: &Path) -> impl Iterator<Item = BTreeSet<Mapped>> + '_ {
     let owner = fs::metadata("/proc/self").ok().map(|m| m.uid());
+    let aliases = flatpak::aliases(&library::home(), game);
     library::entries(Path::new("/proc"))
         .filter(move |proc| {
             proc.file_name()
@@ -122,7 +131,7 @@ fn mapped_games(game: &Path) -> impl Iterator<Item = BTreeSet<Mapped>> + '_ {
         })
         .filter_map(move |proc| {
             let text = fs::read_to_string(proc.join("maps")).ok()?;
-            mapped_files(&text, game)
+            mapped_files(&text, game, &aliases)
         })
 }
 pub fn active(game: &Path) -> bool {
@@ -159,13 +168,31 @@ pub fn summary(game: &Path) -> String {
 #[test]
 fn matches_only_own_game_path() {
     let maps = "0 0 0 0 0 /games/space game/bin/game.exe\n0 0 0 0 0 /driver/nvngx_dlss.dll\n0 0 0 0 0 /driver/nvngx_dlss.dll";
-    assert!(mapped_files(maps, Path::new("/games/space")).is_none());
-    let found = mapped_files(maps, Path::new("/games/space game")).unwrap();
+    assert!(mapped_files(maps, Path::new("/games/space"), &[]).is_none());
+    let found = mapped_files(maps, Path::new("/games/space game"), &[]).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(
         found.first().unwrap().path,
         Path::new("/driver/nvngx_dlss.dll")
     );
+}
+#[test]
+fn finds_a_game_by_its_name_inside_the_sandbox() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (game, inside) = (base.join("private/Spiel"), base.join("home/Spiel"));
+    let aliases = [inside.clone()];
+    fs::create_dir_all(&inside).unwrap();
+    let dll = inside.join("nvngx_dlss.dll");
+    let maps = |inode| format!("0 0 0 0:1 {inode} {}", dll.display());
+    let found = mapped_files(&maps(7), &game, &aliases).unwrap();
+    assert_eq!(found.first().unwrap().path, game.join("nvngx_dlss.dll"));
+    assert!(mapped_files(&maps(7), &game, &[]).is_none());
+    // The same name outside belongs to a Steam without a sandbox.
+    fs::write(&dll, "").unwrap();
+    let own = maps(dll.metadata().unwrap().ino());
+    assert!(mapped_files(&own, &game, &aliases).is_none());
+    assert!(mapped_files(&maps(u64::MAX), &game, &aliases).is_some());
 }
 #[test]
 fn replaced_files_are_not_opened() {
@@ -181,7 +208,10 @@ fn replaced_files_are_not_opened() {
             m.ino(),
             dll.display()
         );
-        mapped_files(&text, &game).unwrap().pop_first().unwrap()
+        mapped_files(&text, &game, &[])
+            .unwrap()
+            .pop_first()
+            .unwrap()
     };
     assert!(open_mapped(&row(""), "").is_some());
     assert!(version(&row(""), 0, "").contains("nicht lesbar"));
@@ -229,7 +259,7 @@ fn damaged_maps_are_harmless() {
         "1 2 3 zz:1 x /g/sl.dll",
         "0 0 0 1:2 99999999999999999999 /g/sl.a",
     ] {
-        mapped_files(text, Path::new("/g"));
+        mapped_files(text, Path::new("/g"), &["/h".into()]);
     }
     assert!(mount_device("kurz\n1 2 3\n", Path::new("/g")).is_none());
 }

@@ -1,5 +1,5 @@
 //! `--json`, `--plan`, `--swapped` and `--starters`. All of them only print, nothing is changed.
-use crate::{removal, setup, system, wording::de};
+use crate::{flatpak, removal, setup, system, wording::de};
 use gpu_unlocker::text::Lang;
 use gpu_unlocker::*;
 use std::ffi::{OsStr, OsString};
@@ -158,6 +158,12 @@ fn starters(args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
             .map(|p| p.display().to_string())
             .collect(),
     );
+    let allowed = flatpak::Host::new().map(|h| flatpak::granted(&h));
+    if let Some(paths) = allowed.filter(|p| !p.is_empty()) {
+        lines.push("Freigaben für Steam als Flatpak, zurücknehmen mit:".into());
+        let line = flatpak::revoke(paths.iter().map(|p| p.as_path()));
+        lines.push(format!("  {}", shown(&line)));
+    }
     if lines.is_empty() {
         lines.push("Kein Profilstarter und keine gespeicherten Profile gefunden.".into())
     }

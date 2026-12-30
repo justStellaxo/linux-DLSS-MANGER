@@ -7,6 +7,7 @@ mod cli;
 mod confirm;
 mod elf;
 mod evidence;
+mod flatpak;
 mod launch;
 mod library;
 mod notify;
@@ -33,7 +34,7 @@ fn main() -> eframe::Result {
     let flag = args.next();
     if flag.as_ref().is_some_and(|f| f == "--run") {
         let key = args.next().unwrap_or_default();
-        launch::run(storage::directory(), &key.to_string_lossy(), args.collect());
+        launch::run(launch::data(), &key.to_string_lossy(), args.collect());
         std::process::exit(1)
     }
     if let Some(code) = cli::run(std::env::args_os().skip(1)) {

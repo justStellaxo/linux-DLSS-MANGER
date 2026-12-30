@@ -669,3 +669,24 @@ fn old_runs_make_room() {
     fs::create_dir(third.parent().unwrap().join("9999999999999-1-00")).unwrap();
     assert_eq!(game.report(0).total, 2);
 }
+#[test]
+fn the_state_folder_of_a_flatpak_is_found_from_outside() {
+    let t = tempfile::tempdir().unwrap();
+    let state_home = |list: &'static [(&str, &str)]| {
+        let record = Record {
+            root: "/spiel".into(),
+            requested: env(&[("PROTON_LOG", "1")]),
+            ..Default::default()
+        };
+        let given = |key: &str| list.iter().find(|(n, _)| *n == key).map(|(_, v)| v.into());
+        let (dir, _) = begin(t.path(), record, &[], &given).unwrap().unwrap();
+        let record: Record = storage::load(&dir.join(RECORD)).unwrap();
+        record.state_home.unwrap()
+    };
+    let inside = Path::new("/h/.var/app/com.valvesoftware.Steam/.local/state");
+    assert_eq!(state_home(&[("HOME", "/h")]), Path::new("/h/.local/state"));
+    assert_eq!(
+        state_home(&[("HOME", "/h"), ("FLATPAK_ID", flatpak::ID)]),
+        inside
+    );
+}

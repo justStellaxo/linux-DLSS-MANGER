@@ -104,7 +104,13 @@ fn hard(p: &Path, home: &Path) -> bool {
                 | [".local", "share"]
                 | [".var", "app"]
                 | [".var", "app", _]
-                | [".var", "app", _, "data" | "config"]
+                | [
+                    ".var",
+                    "app",
+                    _,
+                    "data" | "config" | "cache" | ".local" | ".config" | ".cache"
+                ]
+                | [".var", "app", _, ".local", "share"]
         ) {
             return true;
         }

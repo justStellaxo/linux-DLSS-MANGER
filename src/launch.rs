@@ -2,7 +2,7 @@
 use crate::{
     activation,
     book::Book,
-    catalog, confirm, evidence,
+    catalog, confirm, evidence, flatpak,
     library::{self, Runner, RunnerKind, SteamUpdate, from_command},
     notify,
     profile::{
@@ -120,9 +120,9 @@ fn prepare(
     }
     let file = data.join("profiles").join(format!("{key}.json"));
     if !file.exists() {
-        start.notes.push(
-            "Kein gespeichertes Profil gefunden. Das Spiel startet ohne Profil. Bei Steam als Flatpak liegt der Datenordner an anderer Stelle.".into(),
-        );
+        start
+            .notes
+            .push("Kein gespeichertes Profil gefunden. Das Spiel startet ohne Profil.".into());
         return Ok(());
     }
     let book = Book::read(&file)
@@ -332,6 +332,20 @@ fn keep_logs(data: &Path, start: &mut Start, args: &[OsString]) -> Option<PathBu
             None
         }
     }
+}
+/// Where the app keeps the profiles. Programs inside a Flatpak have a data folder of their own, and
+/// an empty one there must not look as if the user had no profiles.
+pub fn data() -> Result<PathBuf> {
+    let Some(dir) = flatpak::shared(|key| std::env::var_os(key)) else {
+        return storage::directory();
+    };
+    let dir = dir.join("dlss-manager");
+    ensure!(
+        dir.join("profiles").is_dir(),
+        "Steam läuft als Flatpak und sieht die Profile nicht. Im DLSS Manager das Spiel unter „Profile“ öffnen und den Schritten für das Flatpak folgen. Gesucht wurde in {}",
+        dir.display()
+    );
+    Ok(dir)
 }
 /// Replaces this process with the game. Returns only if that was not possible.
 pub fn run(data: Result<PathBuf>, key: &str, args: Vec<OsString>) {

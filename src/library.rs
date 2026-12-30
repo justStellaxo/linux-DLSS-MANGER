@@ -13,6 +13,7 @@ mod runner;
 mod scan;
 mod steam;
 pub mod vdf;
+pub use root::home;
 pub use runner::{Runner, RunnerKind, from_command};
 pub use scan::{Finding, Inventory, SHOWN, inventory, inventory_confirmed};
 pub use steam::{FOLDERS as STEAM, Package, Steam, SteamUpdate};
@@ -40,6 +41,10 @@ pub struct Game {
     pub root_uncertain: bool,
 }
 impl Game {
+    /// Only a Steam in a Flatpak starts this game, so programs of the system do not reach it.
+    pub fn sandboxed(&self) -> bool {
+        !self.steams.is_empty() && self.steams.iter().all(|s| s.package == Package::Flatpak)
+    }
     /// A folder chosen by the user. Known subfolders such as `bin/x64` lead to the game folder.
     pub fn folder(path: PathBuf) -> Self {
         let found = root::locate(&path, &root::home());
@@ -139,7 +144,10 @@ fn unique(all: Vec<Game>) -> Vec<Game> {
         g.root = root;
         match out.iter_mut().find(|o| o.root == g.root) {
             // Two Steam installations may share a library.
-            Some(o) if !o.steams.is_empty() => o.steams.append(&mut g.steams),
+            Some(o) if !o.steams.is_empty() => {
+                g.steams.retain(|s| !o.steams.contains(s));
+                o.steams.append(&mut g.steams)
+            }
             Some(_) => {}
             None => out.push(g),
         }

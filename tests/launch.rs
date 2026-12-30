@@ -470,3 +470,38 @@ fn logs_never_keep_a_game_from_starting() {
     assert_eq!(t.run().output, "started limit=60\n");
     assert!(runs(&t).is_empty());
 }
+/// Inside a Flatpak `XDG_DATA_HOME` is a folder of its own, the one of the user has another name.
+#[test]
+fn inside_a_flatpak_the_data_folder_of_the_app_counts() {
+    let t = setup(limit());
+    let private = t.tmp.path().join("private");
+    let command = |shared: &Path| {
+        let mut cmd = t.command();
+        cmd.env("FLATPAK_ID", "com.valvesoftware.Steam")
+            .env("XDG_DATA_HOME", &private)
+            .env("HOST_XDG_DATA_HOME", shared)
+            .args(["/bin/echo", "gestartet"]);
+        cmd
+    };
+    let out = command(t.tmp.path()).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("gestartet"));
+    assert!(
+        t.data
+            .join("starts")
+            .join(format!("{}.json", t.id))
+            .exists()
+    );
+
+    // Without permission Flatpak leaves an empty folder with the same name.
+    let hidden = t.tmp.path().join("hidden");
+    fs::create_dir_all(hidden.join("dlss-manager")).unwrap();
+    let out = command(&hidden).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let message = fs::read_to_string(t.tmp.path().join("message")).unwrap();
+    assert!(message.contains("Flatpak") && message.contains("sieht die Profile nicht"));
+    assert!(!private.exists());
+    assert_eq!(
+        fs::read_dir(hidden.join("dlss-manager")).unwrap().count(),
+        0
+    );
+}

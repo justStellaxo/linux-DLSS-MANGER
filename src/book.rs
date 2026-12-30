@@ -55,6 +55,10 @@ pub fn file(data: &Path, root: &Path) -> PathBuf {
     data.join("profiles").join(format!("{}.json", id(root)))
 }
 fn parse(raw: Value) -> Result<Profile, Damaged> {
+    if !raw.is_object() {
+        let reason = "Der Eintrag enthält keine Einstellungen".into();
+        return Err(Damaged { raw, reason });
+    }
     serde_json::from_value::<Profile>(raw.clone())
         .map_err(|e| e.to_string())
         .and_then(|p| p.validate().map(|_| p).map_err(|e| e.to_string()))
@@ -397,10 +401,7 @@ fn aside(path: &Path) -> PathBuf {
 }
 /// Moves an unusable profile file out of the way without deleting it.
 pub fn set_aside(data: &Path, root: &Path) -> Result<PathBuf> {
-    let path = file(data, root);
-    let target = aside(&path);
-    fs::rename(&path, &target)?;
-    Ok(target)
+    storage::set_aside(&file(data, root))
 }
 
 #[cfg(test)]
@@ -585,5 +586,43 @@ mod tests {
         let b = Book::open(t.path(), &t.path().join("g")).unwrap();
         assert_eq!(b.profiles["Standard"], Profile::default());
         assert!(!b.notice.is_empty());
+    }
+    #[test]
+    fn unusable_entries_are_explained_in_german() {
+        let bad = |v: Value| {
+            let (t, root, _) = setup(json!({"schema":2,"profiles":{"X":v}}));
+            Book::open(t.path(), &root).unwrap().damaged["X"]
+                .reason
+                .clone()
+        };
+        for (entry, part) in [
+            (json!("text"), "keine Einstellungen"),
+            (json!(null), "keine Einstellungen"),
+            (
+                json!({"schema":2,"fps":"60"}),
+                "Ungültiger Wert \"60\" für „fps“",
+            ),
+            (json!({"schema":2,"hud":1}), "Ungültiger Wert 1 für „hud“"),
+            (json!({"schema":2,"fps":-5}), "Ungültiger Wert -5 für „fps“"),
+            (
+                json!({"schema":2,"dlls":[1]}),
+                "Ungültiger Wert [1] für „dlls“",
+            ),
+            (json!({"schema":2,"fg":7}), "Unbekannter Wert 7 für „fg“"),
+            (
+                json!({"schema":2,"logs":"x"}),
+                "Unbekannter Wert \"x\" für „logs“",
+            ),
+            (json!({"schema":2,"neu":1}), "Unbekannte Einstellung „neu“"),
+            (json!({"schema":2,"fps":5000}), "außerhalb des Bereichs"),
+            (json!({"schema":9}), "neueren Version"),
+        ] {
+            let text = bad(entry);
+            assert!(text.contains(part), "{text}");
+            assert!(
+                !text.contains("invalid") && !text.contains("expected"),
+                "{text}"
+            );
+        }
     }
 }

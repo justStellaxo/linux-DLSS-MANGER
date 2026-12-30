@@ -315,6 +315,14 @@ impl Profile {
         if let Some(field) = v.keys().find(|k| known.get(k.as_str()).is_none()) {
             bail!("Unbekannte Einstellung „{field}“, vermutlich aus einer neueren Version")
         }
+        // The parser explains a wrong value in English and does not name the setting.
+        for (field, raw) in &v {
+            let one = Map::from_iter([(field.clone(), raw.clone())]);
+            ensure!(
+                Profile::deserialize(Value::Object(one)).is_ok(),
+                "Ungültiger Wert {raw} für „{field}“"
+            )
+        }
         let mut p = Profile::deserialize(Value::Object(v))?;
         // Earlier versions offered 100 to 4000.
         p.nits = p.nits.clamp(*NITS.start(), *NITS.end());

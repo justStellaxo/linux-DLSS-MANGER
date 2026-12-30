@@ -669,7 +669,7 @@ mod window {
     use crate::{book::Book, catalog, profile::Profile, testpe::dll};
     use std::fs;
 
-    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+    pub fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
         match shape {
             egui::Shape::Vec(list) => list.iter().for_each(|s| texts(s, out)),
             egui::Shape::Text(t) => {

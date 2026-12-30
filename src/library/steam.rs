@@ -4,6 +4,7 @@ use super::{
     runner::{self, Runner, RunnerKind},
     vdf,
 };
+use crate::flatpak;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -59,6 +60,15 @@ pub enum Package {
     Native,
     Flatpak,
     Snap,
+}
+impl Package {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Native => "Steam",
+            Self::Flatpak => "Steam (Flatpak)",
+            Self::Snap => "Steam (Snap)",
+        }
+    }
 }
 /// Where Steam may be, relative to the home folder.
 pub const FOLDERS: [(&str, Package); 5] = [
@@ -183,18 +193,15 @@ impl Tools {
     }
 }
 /// The build that last used a prefix. Proton writes its own paths into `config_info`.
-fn last_used(compat: &Path) -> Option<Runner> {
+fn last_used(compat: &Path, see: &dyn Fn(&Path) -> PathBuf) -> Option<Runner> {
     let text = read_text(&compat.join("config_info"), 1 << 16)?;
     let path = text
         .lines()
         .filter(|l| l.starts_with('/'))
         .flat_map(|l| Path::new(l).ancestors())
+        .map(see)
         .find(|p| p.join("proton").is_file())?;
-    Some(runner::describe(
-        &folder_name(path),
-        Some(path.into()),
-        true,
-    ))
+    Some(runner::describe(&folder_name(&path), Some(path), true))
 }
 /// Without a Windows program at the top a `.x86_64` or `.sh` file marks a native game.
 fn native(root: &Path) -> bool {
@@ -212,6 +219,7 @@ fn runner_for(
     compat: &Path,
     mapping: &HashMap<u32, steamlocate::CompatTool>,
     tools: &Tools,
+    see: &dyn Fn(&Path) -> PathBuf,
 ) -> Runner {
     let mapped = |id| {
         mapping
@@ -223,7 +231,7 @@ fn runner_for(
         tools.describe(name)
     } else if native(root) {
         Runner::native()
-    } else if let Some(used) = last_used(compat) {
+    } else if let Some(used) = last_used(compat, see) {
         used
     } else {
         mapped(0).map(|n| tools.describe(n)).unwrap_or_default()
@@ -249,7 +257,17 @@ pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
         }]
     };
     let mapping = s.compat_tool_mapping().unwrap_or_default();
-    let mut libs: Vec<_> = s.libraries().into_iter().flatten().flatten().collect();
+    // Steam writes down the paths that it sees itself.
+    let see = |path: &Path| match package {
+        Package::Flatpak => flatpak::outside(home, path),
+        _ => path.to_owned(),
+    };
+    let mut libs: Vec<_> = s
+        .library_paths()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| steamlocate::Library::from_dir(&see(&p)).ok())
+        .collect();
     if libs.is_empty()
         && let Ok(lib) = steamlocate::Library::from_dir(steam)
     {
@@ -282,12 +300,12 @@ pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
             let compat = lib
                 .path()
                 .join(format!("steamapps/compatdata/{}", a.app_id));
-            let info = runner_for(a.app_id, &root, &compat, &mapping, &tools);
+            let info = runner_for(a.app_id, &root, &compat, &mapping, &tools, &see);
             let prefix = compat.join("pfx");
             out.push(Game {
                 root,
                 name,
-                launcher: "Steam".into(),
+                launcher: package.title().into(),
                 runner: info.label(),
                 runner_info: info,
                 steam: Some(a.app_id),
@@ -309,14 +327,15 @@ pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
         for s in vdf::shortcuts(&data) {
             // Launchers such as Heroic add themselves here. Their games are read from their own files.
             let exe = PathBuf::from(s.exe.trim().trim_matches('"'));
-            if !exe.is_absolute() || exe.starts_with("/usr") || exe.starts_with("/bin") {
+            if !exe.is_absolute() || ["/usr", "/bin", "/app"].iter().any(|p| exe.starts_with(p)) {
                 continue;
             }
+            let exe = see(&exe);
             let Some((root, uncertain)) = root::from_exe(&exe, home) else {
                 continue;
             };
             let compat = steam.join(format!("steamapps/compatdata/{}", s.id));
-            let info = runner_for(s.id, &root, &compat, &mapping, &tools);
+            let info = runner_for(s.id, &root, &compat, &mapping, &tools, &see);
             let prefix = compat.join("pfx");
             let name = if s.name.trim().is_empty() {
                 folder_name(&root)
@@ -326,7 +345,7 @@ pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
             out.push(Game {
                 root,
                 name,
-                launcher: "Steam (hinzugefügt)".into(),
+                launcher: format!("{} (hinzugefügt)", package.title()),
                 runner: info.label(),
                 runner_info: info,
                 shortcut: Some(s.id),
@@ -494,5 +513,62 @@ mod tests {
         assert_eq!(all[0].root, home.join("Games/Mein Spiel"));
         assert_eq!((all[0].shortcut, all[0].steam), (Some(3_000_000_000), None));
         assert!(!all[0].root_uncertain);
+    }
+    #[test]
+    fn flatpak_steam_names_paths_of_its_sandbox() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let inside = home.join(".local/share/Steam");
+        let s = flatpak::private(&home).join(".local/share/Steam");
+        let disk = home.join("disk");
+        // Another Steam without a sandbox has the same path outside.
+        manifest(&inside, 9, "Fremd", "");
+        manifest(&s, 1, "Eins", "");
+        manifest(&disk, 2, "Zwei", "");
+        write(
+            s.join("steamapps/libraryfolders.vdf"),
+            format!(
+                r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} }}"#,
+                inside.display(),
+                disk.display()
+            ),
+        );
+        let proton = "steamapps/common/Proton 9.0 (Beta)";
+        write(s.join(proton).join("proton"), "");
+        write(
+            s.join("steamapps/compatdata/1/config_info"),
+            format!("x\n{}/files/share/fonts/\n", inside.join(proton).display()),
+        );
+        let exe = flatpak::private(&home).join("Games/Drei/drei.exe");
+        write(exe.clone(), "");
+        let named = format!("\"{}\"", home.join("Games/Drei/drei.exe").display());
+        write(
+            s.join("userdata/1/config/shortcuts.vdf"),
+            vdf::sample(&[(7, "Drei", &named, "")]),
+        );
+        let mut all = Vec::new();
+        games(&s, Package::Flatpak, &home, &mut all);
+        let names: Vec<_> = all.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Eins", "Zwei", "Drei"]);
+        assert_eq!(all[0].root, s.join("steamapps/common/Eins"));
+        assert_eq!(all[0].runner_info.path, Some(s.join(proton)));
+        assert_eq!(all[2].exe, Some(exe));
+        assert!(all.iter().all(|g| g.sandboxed()));
+        assert_eq!(all[0].launcher, "Steam (Flatpak)");
+
+        // A library that both use belongs to both.
+        write(
+            inside.join("steamapps/libraryfolders.vdf"),
+            format!(
+                r#""libraryfolders" {{ "1" {{ "path" "{}" }} }}"#,
+                disk.display()
+            ),
+        );
+        games(&inside, Package::Native, &home, &mut all);
+        let all = crate::library::unique(all);
+        assert_eq!(all.len(), 3);
+        let two = all.iter().find(|g| g.name == "Zwei").unwrap();
+        assert_eq!(two.steams.len(), 2);
+        assert!(!two.sandboxed());
     }
 }

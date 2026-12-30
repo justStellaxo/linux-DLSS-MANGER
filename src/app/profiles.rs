@@ -552,7 +552,7 @@ fn advanced_options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
     });
 }
 /// Reasons why requested options may stay without effect on this system.
-fn doubts(p: &Profile, s: &System, inv: &Inventory) -> Vec<String> {
+fn doubts(p: &Profile, s: &System, inv: &Inventory, sandboxed: bool) -> Vec<String> {
     let mut list = Vec::new();
     if p.proxy_mod() {
         let dll = format!("{}.dll", profile::PROXY[p.proxy]);
@@ -579,13 +579,20 @@ fn doubts(p: &Profile, s: &System, inv: &Inventory) -> Vec<String> {
         }
     }
     let layers = s.layers.join(" ").to_ascii_lowercase();
-    for (on, key) in [
+    let wanted = [
         (p.fg == 3, "nv_present"),
         (p.fg == 4, "vfg"),
         (p.fg == 5, "lsfg"),
         (p.fg == 9, "sm86"),
         (p.hdr == 2, "hdrvk"),
-    ] {
+    ];
+    if sandboxed {
+        if p.gamescope || p.gamemode || p.hud || wanted.iter().any(|(on, _)| *on) {
+            list.push("Steam läuft als Flatpak und sieht Programme und Layer vom System nicht. Ob Gamescope, GameMode, MangoHud oder das gewählte Layer dort vorhanden sind, kann die App nicht prüfen. Fehlende Programme lässt der Profilstarter weg und meldet das.".into())
+        }
+        return list;
+    }
+    for (on, key) in wanted {
         if on && !layers.contains(key) {
             list.push(format!("Kein passendes Layer-Manifest gefunden · {key}"))
         }
@@ -782,10 +789,14 @@ impl Manager {
             ui.spinner();
             return request;
         };
+        // The launcher checks the programs again where it runs.
+        let sandboxed = g.sandboxed();
         let has = |tool: &str| {
-            self.system
-                .as_ref()
-                .is_none_or(|s| s.tools.iter().any(|t| t == tool))
+            sandboxed
+                || self
+                    .system
+                    .as_ref()
+                    .is_none_or(|s| s.tools.iter().any(|t| t == tool))
         };
         let state = State {
             root: &g.root,
@@ -803,7 +814,7 @@ impl Manager {
         let doubts = self
             .system
             .as_ref()
-            .map(|s| doubts(&editor.draft, s, inv))
+            .map(|s| doubts(&editor.draft, s, inv, sandboxed))
             .unwrap_or_default();
         let p = &editor.draft;
         let current = editor.book.active.as_ref() == Some(p)
@@ -827,7 +838,13 @@ impl Manager {
         let app = std::env::current_exe().ok().and_then(program_file);
         if !g.steams.is_empty() {
             card(ui, |ui| {
-                let done = steam::launcher_card(ui, g, &self.launcher, app.as_deref(), current);
+                let done = steam::launcher_card(
+                    ui,
+                    g,
+                    &self.launcher,
+                    (app.as_deref(), &self.root),
+                    current,
+                );
                 if let Err(e) = done {
                     self.message = format!("{e:#}")
                 }
@@ -1116,7 +1133,7 @@ fn activation_card(
 }
 /// The file to start this program by. Linux adds " (deleted)" to the path once an update has replaced
 /// the file, and the new one has the path without it.
-fn program_file(reported: PathBuf) -> Option<PathBuf> {
+pub(super) fn program_file(reported: PathBuf) -> Option<PathBuf> {
     if reported.exists() {
         return reported.is_file().then_some(reported);
     }

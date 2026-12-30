@@ -3,6 +3,7 @@
 //!
 //! A missing entry is never read as "inactive" and a set variable is never read as "active".
 use crate::{
+    flatpak,
     library::Runner,
     profile::{
         self,
@@ -160,8 +161,12 @@ pub fn begin(
         .map(|v| v.trim().to_owned())
         .find(|v| v.parse::<u64>().is_ok_and(|n| n != 0));
     record.programs = programs(argv);
-    record.state_home =
-        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/state")));
+    // The home folder of a Flatpak lies elsewhere for the app, which reads the log later.
+    let home = absolute("HOME").map(|h| match text("FLATPAK_ID") {
+        Some(id) if id == flatpak::ID => flatpak::private(&h),
+        _ => h,
+    });
+    record.state_home = absolute("XDG_STATE_HOME").or_else(|| home.map(|h| h.join(".local/state")));
     storage::save(&dir.join(RECORD), &record)?;
     clean_up(&folder, &dir);
     Ok(Some((dir, env)))

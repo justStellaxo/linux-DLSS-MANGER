@@ -361,7 +361,8 @@ impl Manager {
         }
         self.game = Some(game);
         self.work(ui, move || {
-            let inv = crate::confirm::inventory(&data, &dir);
+            let mut inv = crate::confirm::inventory(&data, &dir);
+            crate::catalog::describe(&mut inv);
             let inspected = crate::activation::inspect(&inv);
             Event::Scan(dir, inv, inspected)
         });

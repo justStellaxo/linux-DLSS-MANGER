@@ -2,15 +2,28 @@ use super::*;
 use crate::{
     activation::{self, Installed},
     catalog::{self, Item, LABELS},
+    library::{Family, family},
+    signature::Signature,
     swap::{self, History},
 };
 use std::{collections::BTreeMap, path::Path};
+
+mod sets;
+
+const TAGS: &str = "releases.json";
+const SL_TAGS: &str = "releases-streamline.json";
 
 #[derive(Default)]
 pub(super) struct Versions {
     pub all: Vec<Item>,
     tags: Vec<String>,
     tag: String,
+    sl_tags: Vec<String>,
+    sl_tag: String,
+    /// The check of older catalog entries has been started once.
+    refreshed: bool,
+    /// File in the catalog whose use the user has yet to confirm.
+    asked: Option<String>,
     pub installed: Installed,
     /// Backup journals as of the last scan or operation.
     pub history: History,
@@ -24,7 +37,8 @@ impl Versions {
     pub fn new(root: &Path) -> Self {
         Self {
             all: catalog::items(root),
-            tags: storage::load(&root.join("releases.json")).unwrap_or_default(),
+            tags: storage::load(&root.join(TAGS)).unwrap_or_default(),
+            sl_tags: storage::load(&root.join(SL_TAGS)).unwrap_or_default(),
             history: swap::snapshots(root),
             ..Default::default()
         }
@@ -44,8 +58,29 @@ impl Versions {
         self.busy = false;
         self.writing = false;
         self.restore = None;
-        self.tags = storage::load(&root.join("releases.json")).unwrap_or_default();
+        self.asked = None;
+        self.tags = storage::load(&root.join(TAGS)).unwrap_or_default();
+        self.sl_tags = storage::load(&root.join(SL_TAGS)).unwrap_or_default();
     }
+}
+fn signature_color(s: &Signature) -> Color32 {
+    match s {
+        Signature::Nvidia { .. } => Color32::LIGHT_GREEN,
+        Signature::Broken(_) => Color32::LIGHT_RED,
+        _ => Color32::YELLOW,
+    }
+}
+fn tag_box(ui: &mut Ui, id: &str, tags: &[String], tag: &mut String) {
+    if let Some(first) = tags.first().filter(|_| tag.is_empty()) {
+        *tag = first.clone()
+    }
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(&*tag)
+        .show_ui(ui, |ui| {
+            for t in tags {
+                ui.selectable_value(tag, t.clone(), t);
+            }
+        });
 }
 /// Returns whether the user wants to stop.
 fn download_row(ui: &mut Ui, (done, total): (u64, Option<u64>)) -> bool {
@@ -105,7 +140,61 @@ impl Manager {
                 catalog::DOWNLOAD.cancel()
             }
         }
+        let v = &mut self.versions;
+        if !v.busy && !v.refreshed && v.all.iter().any(catalog::outdated) {
+            v.refreshed = true;
+            self.task(ui, catalog::refresh)
+        }
         ui.add_enabled_ui(!self.versions.busy, |ui| self.version_selection(ui));
+    }
+    fn catalog_list(&mut self, ui: &mut Ui) {
+        let v = &mut self.versions;
+        let waiting = v.all.iter().filter(|i| i.waiting()).count();
+        if waiting > 0 {
+            ui.colored_label(
+                Color32::YELLOW,
+                format!("Nicht bestätigte Herkunft bei {waiting} Dateien. Sie werden erst eingesetzt, wenn du sie unten im Katalog freigibst."),
+            );
+        }
+        let mut accepted = None;
+        ui.collapsing(format!("Lokaler Katalog · {} Dateien", v.all.len()), |ui| {
+            for item in &v.all {
+                ui.label(format!(
+                    "{}   {}    ·    {}",
+                    LABELS[item.kind], item.version, item.source
+                ));
+                ui.monospace(&item.sha);
+                let Some(signature) = &item.signature else {
+                    ui.weak("Signatur noch nicht geprüft");
+                    continue;
+                };
+                ui.colored_label(signature_color(signature), signature.label());
+                if let Some(why) = item.unusable() {
+                    ui.weak(why);
+                } else if !item.waiting() {
+                    if item.accepted && !signature.nvidia() {
+                        ui.weak("Von dir freigegeben");
+                    }
+                } else if v.asked.as_ref() != Some(&item.sha) {
+                    if ui.button("Trotzdem verwenden …").clicked() {
+                        v.asked = Some(item.sha.clone())
+                    }
+                } else {
+                    ui.label("Bei Mods ist eine fehlende oder fremde Signatur normal. Die App kann dann aber nicht erkennen, wer die Datei erstellt hat und ob sie Schadcode enthält. Nur freigeben, wenn du der Quelle vertraust.");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Ich vertraue der Quelle").clicked() {
+                            accepted = Some(item.sha.clone())
+                        }
+                        if ui.button("Abbrechen").clicked() {
+                            v.asked = None
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(sha) = accepted {
+            self.task(ui, move |data| catalog::accept(data, &sha))
+        }
     }
     fn version_selection(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
@@ -113,56 +202,64 @@ impl Manager {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("NVIDIA-Versionen abrufen").clicked() {
                     self.task(ui, |root| {
-                        let tags = catalog::releases()?;
-                        storage::save(&root.join("releases.json"), &tags)?;
-                        Ok(format!("{} Releases gefunden", tags.len()))
+                        let tags = catalog::releases(catalog::DLSS)?;
+                        storage::save(&root.join(TAGS), &tags)?;
+                        let streamline = catalog::releases(catalog::STREAMLINE)?;
+                        storage::save(&root.join(SL_TAGS), &streamline)?;
+                        Ok(format!(
+                            "{} Versionen von DLSS und {} von Streamline gefunden",
+                            tags.len(),
+                            streamline.len()
+                        ))
                     })
                 }
-                if ui.button("Lokale DLL oder ZIP importieren").clicked()
+                if ui.button("Lokale Datei oder ZIP importieren").clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("DLSS", &["dll", "zip"])
+                        .add_filter("Alle Dateien, auch .so.310.x", &["*"])
                         .pick_file()
                 {
                     self.task(ui, move |root| catalog::import(root, &path))
                 }
             });
-            ui.weak("Nur vertrauenswürdige lokale Dateien verwenden. SHA-256 erkennt spätere Änderungen. Die Signatur wird nicht geprüft.");
-            if !self.versions.tags.is_empty() {
-                let v = &mut self.versions;
-                if v.tag.is_empty() {
-                    v.tag = v.tags[0].clone()
-                }
-                let mut request = None;
+            ui.weak("Die App prüft bei Windows-DLLs, ob NVIDIA sie signiert hat und ob sie seitdem unverändert sind. Ob ein Zertifikat später widerrufen wurde, prüft sie nicht. Dateien mit beschädigter Signatur nimmt sie nicht an.");
+            let v = &mut self.versions;
+            let native = v.has(Family::Native);
+            let mut request = None;
+            if !v.tags.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("release")
-                        .selected_text(&v.tag)
-                        .show_ui(ui, |ui| {
-                            for tag in &v.tags {
-                                ui.selectable_value(&mut v.tag, tag.clone(), tag);
-                            }
-                        });
-                    for (k, name) in ["SR laden", "RR laden", "FG laden"].iter().enumerate() {
-                        if ui.button(*name).clicked() {
-                            request = Some((k, v.tag.clone()))
+                    tag_box(ui, "release", &v.tags, &mut v.tag);
+                    let mut buttons = vec![(0, "SR laden"), (1, "RR laden"), (2, "FG laden")];
+                    if native {
+                        buttons.extend([
+                            (14, "SR für Linux-Spiel laden"),
+                            (15, "RR für Linux-Spiel laden"),
+                            (16, "FG für Linux-Spiel laden"),
+                        ])
+                    }
+                    for (kind, name) in buttons {
+                        if ui.button(name).clicked() {
+                            request = Some((kind, v.tag.clone()))
                         }
                     }
                 });
-                if let Some((k, tag)) = request {
-                    self.task(ui, move |data| catalog::download(data, &tag, k))
+            }
+            if let Some((k, tag)) = request {
+                self.task(ui, move |data| catalog::download(data, &tag, k))
+            }
+            let v = &mut self.versions;
+            if !v.sl_tags.is_empty() && v.has(Family::Streamline) {
+                let mut load = false;
+                ui.horizontal_wrapped(|ui| {
+                    tag_box(ui, "streamline", &v.sl_tags, &mut v.sl_tag);
+                    load = ui.button("Streamline laden").clicked();
+                });
+                if load {
+                    let tag = v.sl_tag.clone();
+                    self.task(ui, move |data| catalog::download_streamline(data, &tag))
                 }
             }
-            ui.collapsing(
-                format!("Lokaler Katalog · {} Dateien", self.versions.all.len()),
-                |ui| {
-                    for item in &self.versions.all {
-                        ui.label(format!(
-                            "{}   {}    ·    {}",
-                            LABELS[item.kind], item.version, item.source
-                        ));
-                        ui.monospace(&item.sha);
-                    }
-                },
-            );
+            self.catalog_list(ui);
         });
         let Some(game) = self.game.clone() else {
             if ui.link("Zuerst ein Spiel auswählen").clicked() {
@@ -177,24 +274,28 @@ impl Manager {
         let v = &mut self.versions;
         if v.installed.is_empty() {
             ui.label("Keine austauschbaren Dateien im Spiel gefunden.");
+            sets::extras(ui, &game.root, inv);
             return;
         }
         if v.picks
             .iter()
-            .any(|(path, sha)| !sha.is_empty() && !v.installed.iter().any(|(p, _)| p == path))
+            .any(|(path, sha)| !sha.is_empty() && v.stray(path))
         {
             ui.colored_label(
                 Color32::LIGHT_RED,
                 "Das gespeicherte Profil verweist auf fehlende Dateien.",
             );
             if ui.button("Verwaiste Auswahl entfernen").clicked() {
-                v.picks
-                    .retain(|p, _| v.installed.iter().any(|(k, _)| k == p));
+                let mut picks = std::mem::take(&mut v.picks);
+                picks.retain(|p, _| !v.stray(p));
+                v.picks = picks
             }
             return;
         }
         ui.label("Für jede Datei festlegen, welche Version das Profil verwendet. Getauscht wird erst beim Aktivieren des Profils.");
-        for (p, item) in &v.installed {
+        let single =
+            |p: &Path| crate::library::component(p).is_none_or(|k| family(k) == Family::Dlss);
+        for (p, item) in v.installed.iter().filter(|(p, _)| single(p)) {
             ui.push_id(p, |ui| {
                 card(ui, |ui| {
                     ui.strong(
@@ -227,8 +328,14 @@ impl Manager {
                         }
                     ))
                     .on_hover_text(&before.sha);
-                    let candidates: Vec<_> =
-                        v.all.iter().filter(|i| i.kind == before.kind).collect();
+                    if let Some(s) = &before.signature {
+                        ui.colored_label(signature_color(s), s.label());
+                    }
+                    let same = v.all.iter().filter(|i| i.kind == before.kind);
+                    // The game's own file may always return.
+                    let candidates: Vec<_> = same
+                        .filter(|i| i.refusal().is_none() || i.sha == original || i.sha == *pick)
+                        .collect();
                     let caption =
                         |i: &Item| format!("{} · {} · {}", i.version, i.source, &i.sha[..8]);
                     let current = candidates
@@ -269,9 +376,18 @@ impl Manager {
                             "Gewünschte Version zuerst herunterladen oder importieren.",
                         );
                     }
+                    if let Some(i) = candidates.iter().find(|i| i.sha == *pick)
+                        && i.sha != original
+                        && i.sha != before.sha
+                        && let Some(why) = i.refusal()
+                    {
+                        ui.colored_label(Color32::YELLOW, why);
+                    }
                 })
             });
         }
+        v.groups_ui(ui, &game.root, inv);
+        sets::extras(ui, &game.root, inv);
         folder::findings(ui, inv);
         if !inv.reasons().is_empty() {
             ui.weak("Zum Original zurück führt meist trotzdem ein Weg, über ein Profil ohne DLL-Auswahl oder die Sicherungen.");
@@ -280,13 +396,44 @@ impl Manager {
             self.page = 3
         }
     }
+    fn damaged_backup(&mut self, ui: &mut Ui, d: swap::Damaged) {
+        ui.strong("Sicherung mit unlesbarem Protokoll");
+        ui.monospace(d.dir.display().to_string());
+        ui.label(format!("Grund: {}", d.reason));
+        let Some(game) = &d.game else {
+            ui.colored_label(
+                Color32::YELLOW,
+                "Zu welchem Spiel sie gehört, lässt sich nicht feststellen. Ein unterbrochener Wechsel könnte unbemerkt bleiben. Startet ein Spiel nicht mehr, die Spieldateien im Launcher prüfen lassen.",
+            );
+            return;
+        };
+        ui.monospace(game.display().to_string());
+        if d.released {
+            ui.weak(
+                "Von dir freigegeben. Protokoll und Sicherungskopien liegen unverändert im Ordner.",
+            );
+            return;
+        }
+        ui.colored_label(
+            Color32::YELLOW,
+            "Der Profilstarter hält dieses Spiel an, und seine DLLs lassen sich nicht wechseln, bis du es freigibst.",
+        );
+        ui.label("Am besten zuerst die Spieldateien im Launcher prüfen lassen. Er setzt sie auf den Stand des Spiels zurück. Nach der Freigabe gilt die vorhandene Datei als Original. Gelöscht wird nichts.");
+        if !self.versions.busy && ui.button("Spiel freigeben").clicked() {
+            self.write_task(ui, move |data| swap::release(data, &d.dir))
+        }
+    }
     pub(super) fn backups_page(&mut self, ui: &mut Ui) {
         let list = swap::snapshots(&self.root);
-        if list.is_empty() {
+        let damaged = swap::damaged(&self.root);
+        if list.is_empty() && damaged.is_empty() {
             ui.label("Beim ersten DLL-Wechsel wird hier die Sicherung abgelegt.");
         }
         if self.versions.busy {
             ui.spinner();
+        }
+        for d in damaged {
+            card(ui, |ui| self.damaged_backup(ui, d))
         }
         for (dir, s) in list {
             card(ui, |ui| {
@@ -390,15 +537,20 @@ impl Versions {
         let mut paths = BTreeMap::new();
         let mut labels = Vec::new();
         for (path, item) in &self.installed {
-            if let Ok(i) = item {
+            let Ok(i) = item else { continue };
+            let (group, name) = (family(i.kind), crate::library::NAMES[i.kind]);
+            // The game's own files need no fixed version, so an update of the game stays possible.
+            if group == Family::Dlss || swap::original(&self.history, path, &i.sha) != i.sha {
                 paths.insert(path.clone(), i.sha.clone());
-                labels.push(format!(
-                    "{} {} · {}",
-                    ["SR", "RR", "FG"][i.kind],
-                    i.version,
-                    &i.sha[..8]
-                ));
             }
+            let label = match group {
+                Family::Dlss => ["SR", "RR", "FG"][i.kind],
+                // One of the files stands for the set.
+                Family::Streamline if name == "sl.interposer.dll" => "Streamline",
+                Family::Streamline => continue,
+                Family::Native => name,
+            };
+            labels.push(format!("{label} {} · {}", i.version, &i.sha[..8]));
         }
         (paths, labels.join("  /  "))
     }

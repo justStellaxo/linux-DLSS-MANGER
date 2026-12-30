@@ -24,6 +24,8 @@ pub(super) struct Editor {
     pub ack: bool,
     /// What the confirmation was given for.
     confirmed: Vec<String>,
+    /// The question about a game update that was answered with yes.
+    agreed: Option<String>,
     broken: Option<String>,
     /// The saved profile that the draft came from, as this window read it.
     origin: Option<(String, Profile)>,
@@ -652,15 +654,18 @@ impl Manager {
                 e.name = e.name.trim().to_owned();
                 let (name, draft) = (e.name.clone(), e.draft.clone());
                 let known = e.known(&name).cloned();
+                let agreed = self.editor.agreed.take();
                 self.write_task(ui, move |data| {
-                    activation::activate(data, &root, &name, &draft, known.as_ref(), &runner)
+                    let (known, agreed) = (known.as_ref(), agreed.as_deref());
+                    activation::activate(data, &root, &name, &draft, known, &runner, agreed)
                 })
             }
             Some(Request::Delete) => {
                 let root = self.editor.book.root.clone();
                 if let Some((name, known)) = self.editor.origin.clone() {
+                    let agreed = self.editor.agreed.take();
                     self.write_task(ui, move |data| {
-                        activation::remove(data, &root, &name, &known)
+                        activation::remove(data, &root, &name, &known, agreed.as_deref())
                     })
                 }
             }
@@ -838,7 +843,7 @@ impl Manager {
         activation_card(
             ui,
             editor.name.trim(),
-            (&mut editor.ack, &mut editor.confirmed),
+            (&mut editor.ack, &mut editor.confirmed, &mut editor.agreed),
             p,
             (&outlook, &doubts),
             current,
@@ -1046,7 +1051,9 @@ fn delete_card(ui: &mut Ui, editor: &mut Editor, back: &Outlook, request: &mut O
         if active {
             ui.label("Dieses Profil ist aktiv. Es wird beim Löschen auch abgeschaltet.");
             if back.steps.is_empty() {
-                ui.label("Die DLLs im Spiel sind schon die Originale.");
+                if back.blockers.is_empty() {
+                    ui.label("Die DLLs im Spiel sind schon die Originale.");
+                }
             } else {
                 ui.label("Vorher kommen die Originale zurück, dazu muss das Spiel beendet sein:");
                 for step in &back.steps {
@@ -1057,12 +1064,13 @@ fn delete_card(ui: &mut Ui, editor: &mut Editor, back: &Outlook, request: &mut O
         } else {
             ui.label("Das Spiel und das aktive Profil bleiben, wie sie sind.");
         }
-        let blocked = active && !back.blockers.is_empty();
+        let mut blocked = active && !back.blockers.is_empty();
         if blocked {
             for blocker in &back.blockers {
                 ui.colored_label(Color32::LIGHT_RED, blocker);
             }
         }
+        blocked |= active && !after_update(ui, back, &mut editor.agreed);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!blocked, egui::Button::new("Endgültig löschen"))
@@ -1077,10 +1085,21 @@ fn delete_card(ui: &mut Ui, editor: &mut Editor, back: &Outlook, request: &mut O
         editor.ask = None
     }
 }
+/// Asks before a file goes back that may have come with an update of the game.
+fn after_update(ui: &mut Ui, outlook: &Outlook, agreed: &mut Option<String>) -> bool {
+    let Some(question) = &outlook.question else {
+        return true;
+    };
+    ui.colored_label(Color32::YELLOW, question);
+    let mut yes = agreed.as_ref() == Some(question);
+    ui.checkbox(&mut yes, "Trotzdem die gesicherte Datei zurückholen");
+    *agreed = yes.then(|| question.clone());
+    yes
+}
 fn activation_card(
     ui: &mut Ui,
     name: &str,
-    (ack, confirmed): (&mut bool, &mut Vec<String>),
+    (ack, confirmed, agreed): (&mut bool, &mut Vec<String>, &mut Option<String>),
     p: &Profile,
     (outlook, doubts): (&Outlook, &[String]),
     current: bool,
@@ -1088,7 +1107,9 @@ fn activation_card(
 ) {
     card(ui, |ui| {
         ui.strong("Aktivieren");
-        if current {
+        if outlook.steps.is_empty() && !outlook.blockers.is_empty() {
+            ui.label("Übernimmt die Startoptionen. Vorher ist noch etwas zu klären:");
+        } else if current {
             ui.colored_label(GREEN, "Dieses Profil ist aktiv und die DLLs passen.");
         } else if outlook.steps.is_empty() {
             ui.label("Übernimmt die Startoptionen. Die DLLs im Spiel passen bereits.");
@@ -1136,11 +1157,15 @@ fn activation_card(
         } else {
             *ack = true
         }
+        let agreed = after_update(ui, outlook, agreed);
         if name.is_empty() {
             ui.label("Zuerst oben einen Namen eintragen.");
         }
         if ui
-            .add_enabled(*ack && !name.is_empty(), egui::Button::new("Aktivieren"))
+            .add_enabled(
+                *ack && agreed && !name.is_empty(),
+                egui::Button::new("Aktivieren"),
+            )
             .clicked()
         {
             *request = Some(Request::Activate)

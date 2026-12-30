@@ -51,6 +51,17 @@ pub struct Outlook {
     pub steps: Vec<String>,
     pub blockers: Vec<String>,
     pub hints: Vec<String>,
+    /// Needs a yes of its own before the files go back.
+    pub question: Option<String>,
+}
+impl Outlook {
+    fn ready(&self, agreed: Option<&str>) -> Result<()> {
+        ensure!(self.blockers.is_empty(), "{}", self.blockers.join("\n"));
+        if let Some(q) = self.question.as_deref().filter(|q| agreed != Some(q)) {
+            anyhow::bail!("Es wurde nichts geändert. {q}")
+        }
+        Ok(())
+    }
 }
 pub struct State<'a> {
     pub root: &'a Path,
@@ -87,12 +98,31 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
     }
     let mut back = true;
     let known: Vec<_> = s.installed.iter().map(|(p, _)| p.as_path()).collect();
+    // Without a look at the file nobody can say that it is the original.
+    let touched = swap::touched(s.history, s.root);
+    let (mut lost, mut updated) = (Vec::new(), Vec::new());
+    let mut unreadable = |path: &Path, e: &str| {
+        lost.push(format!(
+            "{} ist getauscht, lässt sich aber nicht lesen ({e}). Die Zugriffsrechte der Datei und ihrer Ordner prüfen.",
+            short(path)
+        ))
+    };
+    for path in touched.iter().filter(|p| !known.contains(&p.as_path())) {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        if let Err(e) = path.symlink_metadata()
+            && !matches!(e.kind(), NotFound | NotADirectory)
+        {
+            unreadable(path, &e.to_string())
+        }
+    }
     for (path, item) in s.installed {
         let pin = p.dlls.get(path).filter(|sha| !sha.is_empty());
         let before = match item {
             Ok(i) => i,
             Err(e) => {
-                if pin.is_some() {
+                if touched.contains(path) {
+                    unreadable(path, e)
+                } else if pin.is_some() {
                     o.blockers.push(format!("{} · {e}", short(path)))
                 }
                 continue;
@@ -102,6 +132,9 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
         let target = pin.unwrap_or(&original);
         if *target == before.sha {
             continue;
+        }
+        if *target == original && swap::updated(s.history, path, &s.inventory.steam) {
+            updated.push(short(path))
         }
         if target.is_empty() {
             // Added earlier next to the library of the game.
@@ -164,6 +197,14 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
             after,
         });
     }
+    o.blockers.append(&mut lost);
+    o.question = (!updated.is_empty()).then(|| {
+        format!(
+            "{} {}\nGehört die Datei zum Update, unter „Sicherungen“ beim passenden Wechsel „Datei im Spiel behalten …“ wählen.",
+            swap::UPDATED,
+            updated.join(", ")
+        )
+    });
     for (path, sha) in p.pins() {
         if known.contains(&path.as_path()) {
             continue;
@@ -270,7 +311,14 @@ pub fn rename(data: &Path, root: &Path, old: &str, new: &str, known: &Profile) -
 }
 /// Deletes a saved profile. The active one is switched off with it: the game gets its own files
 /// back, and the launcher reports from then on that no profile is active.
-pub fn remove(data: &Path, root: &Path, name: &str, known: &Profile) -> Result<String> {
+/// `agreed` is the question of `Outlook` that the user has said yes to.
+pub fn remove(
+    data: &Path,
+    root: &Path,
+    name: &str,
+    known: &Profile,
+    agreed: Option<&str>,
+) -> Result<String> {
     let guard = swap::lock(data)?;
     let book = Book::open(data, root)?;
     book.unchanged(name, known)?;
@@ -279,27 +327,12 @@ pub fn remove(data: &Path, root: &Path, name: &str, known: &Profile) -> Result<S
         return Ok(format!("Profil „{name}“ gelöscht."));
     }
     let history = swap::snapshots(data);
-    let live = |path: &Path| {
-        history
-            .iter()
-            .any(|(_, s)| s.live() && s.files().lines().any(|f| s.game.join(f) == path))
-    };
     ensure!(
         root.is_dir() || !history.iter().any(|(_, s)| s.live() && s.concerns(root)),
         "Der Spielordner ist nicht erreichbar, getauschte Dateien lassen sich nicht zurückholen. Das Laufwerk einhängen oder den Wechsel unter „Sicherungen“ abschließen."
     );
     let inventory = confirm::inventory(data, root);
     let installed = inspect(&inventory);
-    for (path, item) in &installed {
-        if let Err(e) = item
-            && live(path)
-        {
-            anyhow::bail!(
-                "{} ist getauscht, lässt sich aber nicht lesen ({e}). Es wurde nichts geändert.",
-                path.display()
-            )
-        }
-    }
     let o = outlook(
         &Profile::default(),
         &State {
@@ -312,7 +345,7 @@ pub fn remove(data: &Path, root: &Path, name: &str, known: &Profile) -> Result<S
         },
         |_| true,
     );
-    ensure!(o.blockers.is_empty(), "{}", o.blockers.join("\n"));
+    o.ready(agreed)?;
     switch(&guard, data, root, &o.changes, || {
         Book::remove(data, root, name, known)
             .context("Profil nicht gelöscht, die DLLs sind unverändert")
@@ -326,7 +359,8 @@ pub fn remove(data: &Path, root: &Path, name: &str, known: &Profile) -> Result<S
     text += "\nFür dieses Spiel ist jetzt kein Profil aktiv. Der Profilstarter startet es ohne Profil und meldet das. Ein anderes Profil aktivieren oder den Eintrag aus den Startoptionen löschen.";
     Ok(text)
 }
-/// Saves the profile, switches the DLLs and only then marks the profile as active.
+/// Saves the profile, switches the DLLs and only then marks the profile as active. For `agreed`
+/// see `remove`.
 pub fn activate(
     data: &Path,
     root: &Path,
@@ -334,6 +368,7 @@ pub fn activate(
     profile: &Profile,
     known: Option<&Profile>,
     runner: &Runner,
+    agreed: Option<&str>,
 ) -> Result<String> {
     let guard = swap::lock(data)?;
     let inventory = confirm::inventory(data, root);
@@ -349,7 +384,7 @@ pub fn activate(
         },
         crate::system::installed,
     );
-    ensure!(o.blockers.is_empty(), "{}", o.blockers.join("\n"));
+    o.ready(agreed)?;
     Book::save(data, root, name, profile, known)?;
     switch(&guard, data, root, &o.changes, || {
         Book::set_active(data, root, name, profile)
@@ -430,6 +465,7 @@ mod tests {
                 p,
                 book.profiles.get(name),
                 &Runner::default(),
+                None,
             )
         }
         fn active(&self) -> String {
@@ -561,24 +597,24 @@ mod tests {
         t.activate("One", &one).unwrap();
         Book::save(&t.data, &t.game, "Two", &two, None).unwrap();
         // Another profile goes without touching the game.
-        remove(&t.data, &t.game, "Two", &two).unwrap();
+        remove(&t.data, &t.game, "Two", &two, None).unwrap();
         assert_eq!(
             (t.version(), t.active()),
             ("310.1.0.0".into(), "One".into())
         );
         // Nothing is half done if the files cannot return.
         let used = fs::File::open(&t.path).unwrap();
-        assert!(remove(&t.data, &t.game, "One", &one).is_err());
+        assert!(remove(&t.data, &t.game, "One", &one, None).is_err());
         assert_eq!(
             (t.version(), t.active()),
             ("310.1.0.0".into(), "One".into())
         );
         drop(used);
-        assert!(remove(&t.data, &t.game, "One", &two).is_err());
+        assert!(remove(&t.data, &t.game, "One", &two, None).is_err());
         // Neither if the game is out of reach.
         let away = t.game.with_extension("weg");
         fs::rename(&t.game, &away).unwrap();
-        let e = remove(&t.data, &t.game, "One", &one)
+        let e = remove(&t.data, &t.game, "One", &one, None)
             .unwrap_err()
             .to_string();
         assert!(e.contains("nicht erreichbar"), "{e}");
@@ -588,7 +624,7 @@ mod tests {
             (t.version(), t.active()),
             ("310.1.0.0".into(), "Neu".into())
         );
-        let text = remove(&t.data, &t.game, "Neu", &one).unwrap();
+        let text = remove(&t.data, &t.game, "Neu", &one, None).unwrap();
         assert!(text.contains("Original der DLL ist zurück"), "{text}");
         assert!(text.contains("kein Profil aktiv"), "{text}");
         assert_eq!((t.version(), t.active()), ("3.7.0.0".into(), String::new()));

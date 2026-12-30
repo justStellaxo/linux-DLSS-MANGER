@@ -16,6 +16,8 @@ pub struct Backup {
     pub bytes: u64,
     /// The game folder is not there.
     pub gone: bool,
+    /// The game was updated and still holds our version. See `UPDATED`.
+    pub updated: bool,
     /// Why the copies have to stay.
     pub keep: Option<String>,
 }
@@ -156,6 +158,7 @@ pub fn backups(data: &Path) -> Vec<Backup> {
             title: title(dir, &all),
             keep: known.keep(dir, s),
             gone: !s.game.is_dir(),
+            updated: !doubtful(s).is_empty(),
             bytes: copies(dir)
                 .iter()
                 .filter_map(|p| Some(p.symlink_metadata().ok()?.len()))

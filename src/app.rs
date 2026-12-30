@@ -1050,7 +1050,7 @@ mod window {
         let mut p = Profile::default();
         p.dlls.insert(path.clone(), item.sha);
         let runner = library::Runner::default();
-        crate::activation::activate(&data, &root, "Alt", &p, None, &runner).unwrap();
+        crate::activation::activate(&data, &root, "Alt", &p, None, &runner, None).unwrap();
 
         let ctx = egui::Context::default();
         let mut app = Manager::new(data.clone());

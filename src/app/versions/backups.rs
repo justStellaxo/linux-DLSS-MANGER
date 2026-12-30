@@ -131,6 +131,11 @@ impl Manager {
             );
         } else if gone {
             ui.colored_label(Color32::YELLOW, "Spielordner nicht erreichbar.");
+        } else if b.updated {
+            ui.colored_label(
+                Color32::YELLOW,
+                "Steam hat das Spiel seit diesem Wechsel aktualisiert. Vor dem Wiederherstellen fragt die App nach.",
+            );
         }
         if s.removed {
             ui.colored_label(
@@ -151,7 +156,20 @@ impl Manager {
             Ask::Accept(dir.clone()),
             Ask::Backup(dir.clone()),
         );
-        let (text, yes) = if ask.as_ref() == Some(&restore) {
+        let updated = format!(
+            "{}\n{}\nTrotzdem die gesicherte Datei zurückholen? Das Spiel muss dafür beendet sein.",
+            swap::UPDATED,
+            s.files()
+        );
+        let own = b.updated && !s.open();
+        let (text, yes) = if ask.as_ref() == Some(&restore) && b.updated {
+            (updated.as_str(), "Trotzdem wiederherstellen")
+        } else if ask.as_ref() == Some(&accept) && own {
+            (
+                "Gehören die Dateien im Spiel zum Update von Steam? Dann gelten sie ab jetzt als Original des Spiels, und dieser Wechsel lässt sich nicht mehr zurücknehmen. Sicher ist das, wenn Steam die Spieldateien überprüft und nichts ersetzt hat.",
+                "Als Original des Spiels behalten",
+            )
+        } else if ask.as_ref() == Some(&restore) {
             (
                 "Spiel beendet? Dateien, die noch die gewechselte Version enthalten, werden auf den Stand vor diesem Wechsel zurückgesetzt. Inzwischen geänderte Dateien, etwa nach einem Spielupdate, bleiben unverändert und werden danach genannt.",
                 "Wiederherstellen",
@@ -177,7 +195,12 @@ impl Manager {
                     }
                 };
                 offer(s.live() && !gone, "Wiederherstellen …", restore);
-                offer(s.open() || gone, "Aktuellen Stand übernehmen …", accept);
+                offer(
+                    s.open() || gone,
+                    "Aktuellen Stand übernehmen …",
+                    accept.clone(),
+                );
+                offer(own && !gone, "Datei im Spiel behalten …", accept);
                 offer(b.keep.is_none(), "Entfernen …", remove);
             });
             return;
@@ -186,12 +209,12 @@ impl Manager {
         match answer(ui, yes) {
             Some(false) => self.versions.ask = None,
             Some(true) => {
-                let (dir, game) = (dir.clone(), s.game.clone());
+                let (dir, game, agreed) = (dir.clone(), s.game.clone(), b.updated);
                 self.write_task(ui, move |data| {
                     let mut text = match ask {
                         Some(Ask::Backup(_)) => return swap::remove(data, &[dir]),
                         Some(Ask::Accept(_)) => swap::accept(data, &dir)?,
-                        _ => swap::restore(data, &dir)?,
+                        _ => swap::restore_as(data, &dir, agreed)?,
                     };
                     if let Some(hint) = activation::mismatch(data, &game) {
                         text += &format!("\n{hint}")

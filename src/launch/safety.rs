@@ -1,7 +1,11 @@
 //! What must not happen to the game's own files, across everything from the swap to the start.
 use super::*;
 use crate::{activation, catalog::Item, library::root::HOME, profile::Profile, testpe::dll};
-use std::{fs, os::unix::fs::symlink, time::Instant};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    time::Instant,
+};
 
 const NAME: &str = library::NAMES[0];
 const PROTECTED: u32 = 553850;
@@ -68,7 +72,7 @@ impl World {
     fn activate(&self, root: &Path, name: &str, p: &Profile) -> Result<String> {
         let book = Book::open(&self.data, root)?;
         let known = book.profiles.get(name);
-        activation::activate(&self.data, root, name, p, known, &Runner::default())
+        activation::activate(&self.data, root, name, p, known, &Runner::default(), None)
     }
     /// Swaps in the version `n`.
     fn swap(&self, root: &Path, n: usize) {
@@ -250,4 +254,95 @@ fn backups_of_older_versions_stay_in_order() {
     assert_eq!(dirs, [third, second, first]);
     t.back(&root).unwrap();
     assert_eq!(version(&root), "3.7.0.0");
+}
+#[test]
+fn an_unreadable_swapped_file_is_no_original() {
+    let t = world();
+    let root = t.game("Spiele/Demo/bin");
+    t.swap(&root, 0);
+    let p = t.pin(&root, 0);
+    // The file itself, then the folder that it lies in.
+    for path in [root.join(NAME), root.clone()] {
+        let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0);
+        if fs::read_dir(&root).is_ok() && fs::read(root.join(NAME)).is_ok() {
+            // Root reads everything.
+            mode(0o755);
+            return;
+        }
+        let game = root.parent().unwrap();
+        for root in [&root, game] {
+            let e = fails(t.back(root), "lässt sich aber nicht lesen");
+            assert!(!e.contains("passen bereits"), "{e}");
+        }
+        let removed = activation::remove(&t.data, &root, "Neu 0", &p, None);
+        fails(removed, "lässt sich aber nicht lesen");
+        mode(0o755);
+    }
+    assert_eq!(Book::open(&t.data, &root).unwrap().selected, "Neu 0");
+    t.back(&root).unwrap();
+    assert_eq!(version(&root), "3.7.0.0");
+}
+#[test]
+fn an_update_may_have_brought_the_swapped_version() {
+    let t = world();
+    let apps = t.library("Lib");
+    let root = t.game("Lib/steamapps/common/Demo");
+    manifest(&apps, 42, "Demo", 4, 100);
+    let p = t.pin(&root, 0);
+    t.swap(&root, 0);
+    let dir = swap::snapshots(&t.data)[0].0.clone();
+    // The update ships the version that was swapped in.
+    manifest(&apps, 42, "Demo", 4, 200);
+    let ask = "seit dem DLL-Wechsel aktualisiert";
+    fails(t.back(&root), ask);
+    fails(swap::restore(&t.data, &dir), ask);
+    let e = fails(
+        activation::remove(&t.data, &root, "Neu 0", &p, None),
+        "Update",
+    );
+    assert_eq!(version(&root), "310.1.0.0");
+    assert!(swap::backups(&t.data)[0].updated);
+    // With a yes to exactly this question the original returns.
+    let question = e.strip_prefix("Es wurde nichts geändert. ").unwrap();
+    activation::remove(&t.data, &root, "Neu 0", &p, Some(question)).unwrap();
+    assert_eq!(version(&root), "3.7.0.0");
+    // Or the file counts as the game's own from now on.
+    t.swap(&root, 0);
+    let dir = swap::snapshots(&t.data)[0].0.clone();
+    assert!(swap::accept(&t.data, &dir).is_err());
+    manifest(&apps, 42, "Demo", 4, 300);
+    let text = swap::accept(&t.data, &dir).unwrap();
+    assert!(text.contains("gehört jetzt zum Spiel"), "{text}");
+    t.swap(&root, 1);
+    t.back(&root).unwrap();
+    assert_eq!(version(&root), "310.1.0.0");
+}
+#[test]
+fn no_question_without_an_update() {
+    let t = world();
+    let apps = t.library("Lib");
+    let steam = t.game("Lib/steamapps/common/Demo");
+    manifest(&apps, 42, "Demo", 4, 100);
+    let free = t.game("Spiele/Frei");
+    for root in [&steam, &free] {
+        t.swap(root, 0);
+        t.back(root).unwrap();
+        assert_eq!(version(root), "3.7.0.0");
+    }
+    // A replaced file stays, so there is nothing to ask.
+    t.swap(&steam, 0);
+    manifest(&apps, 42, "Demo", 4, 200);
+    write(&steam, 4);
+    t.back(&steam).unwrap();
+    assert_eq!(version(&steam), "4.7.0.0");
+    // Older versions did not note the build.
+    t.swap(&steam, 0);
+    let dir = swap::snapshots(&t.data)[0].0.clone();
+    journal(&dir, |v| {
+        v.as_object_mut().unwrap().remove("steam");
+    });
+    manifest(&apps, 42, "Demo", 4, 300);
+    swap::restore(&t.data, &dir).unwrap();
+    assert_eq!(version(&steam), "4.7.0.0");
 }

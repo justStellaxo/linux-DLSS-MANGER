@@ -28,6 +28,8 @@ const RESTORING: &str = "Wiederherstellung läuft";
 const APPLIED: &str = "Angewendet";
 const RESTORED: &str = "Wiederhergestellt";
 const CLOSED: &str = "Abgeschlossen";
+/// Followed by the files.
+pub const UPDATED: &str = "Steam hat das Spiel seit dem DLL-Wechsel aktualisiert. Vielleicht gehört die jetzige Datei schon zum Update, dann wäre das gesicherte Original zu alt. Am sichersten zuerst in Steam die Spieldateien auf Fehler überprüfen lassen. Bleibt diese Frage danach, gehört die Datei zum Spiel. Betroffen:";
 
 /// An empty checksum means that there is no file. Only native libraries are added or removed.
 #[derive(Clone, Debug)]
@@ -64,7 +66,12 @@ pub struct Snapshot {
     /// none, their swaps came before and follow the time in the folder name.
     #[serde(default)]
     order: u64,
+    /// Steam's numbers of the game and the builds that this swap has found.
+    #[serde(default)]
+    steam: Builds,
 }
+/// See `library::Inventory::steam`.
+type Builds = BTreeMap<u32, u64>;
 impl Snapshot {
     pub fn files(&self) -> String {
         self.rows
@@ -91,6 +98,12 @@ impl Snapshot {
     /// Concerns this game. A program folder and the game folder above it are the same game.
     pub fn concerns(&self, game: &Path) -> bool {
         self.game.starts_with(game) || game.starts_with(&self.game)
+    }
+    /// Steam has installed another build since. Without numbers nothing points to that.
+    fn updated(&self, now: &Builds) -> bool {
+        self.steam
+            .iter()
+            .any(|(app, build)| *build > 0 && now.get(app).is_some_and(|n| *n > 0 && n != build))
     }
     fn counts(&self) -> bool {
         self.open() || self.state == APPLIED
@@ -215,8 +228,14 @@ pub fn original(history: &History, path: &Path, current: &str) -> String {
         _ => current.into(),
     }
 }
-/// Files that currently hold a version put there by the manager.
-pub fn swapped(history: &History, game: &Path) -> Vec<PathBuf> {
+/// The game was updated after one of the swaps that lead from this file back to its original.
+pub fn updated(history: &History, path: &Path, now: &Builds) -> bool {
+    history
+        .iter()
+        .any(|(_, s)| s.updated(now) && s.live_rows().any(|r| s.game.join(&r.relative) == path))
+}
+/// Files with a swap that still counts, whatever they hold by now.
+pub fn touched(history: &History, game: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = history
         .iter()
         .flat_map(|(_, s)| s.live_rows().map(|r| s.game.join(&r.relative)))
@@ -224,6 +243,11 @@ pub fn swapped(history: &History, game: &Path) -> Vec<PathBuf> {
         .collect();
     paths.sort();
     paths.dedup();
+    paths
+}
+/// Files that currently hold a version put there by the manager.
+pub fn swapped(history: &History, game: &Path) -> Vec<PathBuf> {
+    let mut paths = touched(history, game);
     paths.retain(|p| digest(p).is_ok_and(|sha| original(history, p, &sha) != sha));
     paths
 }
@@ -625,7 +649,21 @@ fn load_settled(data: &Path, dir: &Path) -> Result<Snapshot> {
         .map(|(_, s)| s)
         .context("Sicherung nicht gefunden")
 }
+/// Files of this swap that still hold our version although Steam has updated the game since.
+fn doubtful(s: &Snapshot) -> Vec<String> {
+    if !s.live() || !s.updated(&library::installed(&s.game).unwrap_or_default().builds) {
+        return vec![];
+    }
+    s.live_rows()
+        .filter(|r| matches!(found(&s.game, r), Ok(Found::New)))
+        .map(|r| r.relative.display().to_string())
+        .collect()
+}
 pub fn restore(data: &Path, dir: &Path) -> Result<String> {
+    restore_as(data, dir, false)
+}
+/// `agreed`: the user wants the backup back even if the file may belong to an update by now.
+pub fn restore_as(data: &Path, dir: &Path, agreed: bool) -> Result<String> {
     let _guard = lock(data)?;
     let mut s = load_settled(data, dir)?;
     ensure!(s.live(), "Diese Sicherung ist bereits abgeschlossen");
@@ -650,6 +688,12 @@ pub fn restore(data: &Path, dir: &Path) -> Result<String> {
             title(newer, &folders(data))
         )
     }
+    let doubtful = doubtful(&s);
+    ensure!(
+        agreed || doubtful.is_empty(),
+        "Es wurde nichts geändert. {UPDATED} {}",
+        doubtful.join(", ")
+    );
     let (count, kept) = restore_inner(data, dir, &mut s)?;
     let mut text = match count {
         0 => "Keine Datei musste zurückgesetzt werden.".into(),
@@ -661,13 +705,16 @@ pub fn restore(data: &Path, dir: &Path) -> Result<String> {
     }
     Ok(text)
 }
-/// Ends an interrupted operation, or one whose game is gone, without touching a game file.
+/// Ends an interrupted operation, or one whose game is gone or updated, without touching a game
+/// file.
 pub fn accept(data: &Path, dir: &Path) -> Result<String> {
     let _guard = lock(data)?;
     let mut s = load_settled(data, dir)?;
     let gone = !s.game.is_dir();
+    // The user says that the file came with the update, so it is the game's own from now on.
+    let own = !s.open() && !doubtful(&s).is_empty();
     ensure!(
-        s.open() || s.live() && gone,
+        s.open() || s.live() && gone || own,
         "Dieser Vorgang ist nicht offen"
     );
     let mut kept = Vec::new();
@@ -681,6 +728,10 @@ pub fn accept(data: &Path, dir: &Path) -> Result<String> {
                 "hat den Stand vor dem Wechsel".into()
             }
             Found::Unreadable(why) => why,
+            Found::New if own => {
+                s.rows[n].closed = true;
+                "gehört jetzt zum Spiel".into()
+            }
             // Stays restorable like after a completed swap.
             Found::New => "hat die gewechselte Version".into(),
             Found::Foreign(why) => {
@@ -846,6 +897,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         note: String::new(),
         removed: false,
         order: history.iter().map(|(_, s)| s.order).max().unwrap_or(0) + 1,
+        steam: inv.steam.clone(),
     };
     let prepared = (|| -> Result<()> {
         storage::save(&journal, &s)?;

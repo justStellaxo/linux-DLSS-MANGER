@@ -1,3 +1,4 @@
+mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::path::PathBuf;
 
@@ -10,7 +11,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 enum Event {
     Library(Vec<Game>),
     System(System),
-    Scan(PathBuf, Inventory),
+    Scan(
+        PathBuf,
+        Inventory,
+        Vec<(PathBuf, Result<crate::catalog::Item, String>)>,
+    ),
+    Operation(String),
     Info(String),
 }
 const PAGES: [&str; 7] = [
@@ -24,6 +30,7 @@ const PAGES: [&str; 7] = [
 ];
 const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
+    versions: versions::Versions,
     root: PathBuf,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -44,6 +51,7 @@ impl Manager {
         let (tx, rx) = mpsc::channel();
         let manual = storage::load(&root.join("folders.json")).unwrap_or_default();
         Self {
+            versions: versions::Versions::new(&root),
             root,
             tx,
             rx,
@@ -74,10 +82,18 @@ impl Manager {
                     self.loading = false;
                     self.games = list;
                 }
-                Event::Scan(path, inv) => {
+                Event::Scan(path, inv, inspected) => {
                     if self.game.as_ref().is_some_and(|g| g.root == path) {
+                        self.versions.inspected(inspected);
                         self.inventory = Some(inv)
                     }
+                }
+                Event::Operation(msg) => {
+                    self.versions.done(&self.root);
+                    if let Some(game) = self.game.clone() {
+                        self.select(ui, game)
+                    }
+                    self.message = msg;
                 }
                 Event::Info(text) => self.message = text,
             }
@@ -147,6 +163,8 @@ impl Manager {
                         match self.page {
                             0 => self.overview(ui),
                             1 => self.library_page(ui),
+                            2 => self.catalog_page(ui),
+                            6 => self.backups_page(ui),
                             5 => self.system_page(ui),
                             _ => {
                                 ui.weak("Noch in Entwicklung");
@@ -210,10 +228,24 @@ impl Manager {
     fn select(&mut self, ui: &Ui, game: Game) {
         self.inventory = None;
         let dir = game.root.clone();
+        self.versions.reset();
         self.game = Some(game);
         self.message.clear();
         self.work(ui, move || {
-            Event::Scan(dir.clone(), library::inventory(&dir))
+            let inv = library::inventory(&dir);
+            let inspected = inv
+                .dlls
+                .iter()
+                .map(|p| {
+                    (
+                        p.clone(),
+                        crate::catalog::read(p)
+                            .map(|(_, i)| i)
+                            .map_err(|e| e.to_string()),
+                    )
+                })
+                .collect();
+            Event::Scan(dir, inv, inspected)
         });
     }
     fn add(&mut self, ui: &Ui) {

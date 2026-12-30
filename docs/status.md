@@ -4,4 +4,5 @@
 |---|---|---|
 | A | Grundgerüst | Native Navigation und Pfadauflösung. 2 Rust-Tests bestanden. Fenstertest mit Weston und Vulkan über Lavapipe erfolgreich. |
 | B | Basis umgesetzt | 6 Tests einschließlich Steam-Manifest, fünf weiterer Launcher-Formate, rekursiver Suche und simulierter Treiberbindung bestanden. Mehrere echte GPUs und die Ausführung im Flatpak sind noch zu prüfen. |
-| C–G | Offen | Entwicklung setzt mit Katalog und Sicherungen fort. |
+| C | Dateipfad getestet | 8 lokale Tests und 2 gesonderte Integrationsprüfungen erfolgreich. Live-Katalog mit FG-Abruf und isolierter Tausch von SR, RR und FG 310.9.16 mit verändertem Testanhang, Update-Konflikt und Wiederaufnahme. Keine DLL ausgeführt. |
+| D–G | Offen | Entwicklung setzt mit Profilen und Startvorschau fort. |

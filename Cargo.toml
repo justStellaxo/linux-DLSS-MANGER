@@ -27,3 +27,6 @@ debug = 0
 
 [profile.release]
 strip = true
+
+[profile.dev.package.sha2]
+opt-level = 2

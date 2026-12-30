@@ -1,6 +1,8 @@
 mod app;
+mod catalog;
 mod library;
 mod storage;
+mod swap;
 mod system;
 
 fn main() -> eframe::Result {

@@ -41,24 +41,9 @@ pub fn disable(
     request(report, target, Action::Disable { remove_packages }, "")
 }
 
-/// Script with the checks for a finished setup. The library only has them inside
-/// a setup plan and refuses that one when everything is set, so it is asked
-/// again as if nothing were.
 pub fn verify_script(report: &Report, target: &PlanTarget) -> Result<String, PlanError> {
-    // The folder is not part of the checks but has to be valid.
-    let checks = |report: &Report| enable(report, target, false, "/quellen");
-    let plan = match checks(report) {
-        Err(PlanError::NothingToDo | PlanError::Conflict { .. }) => {
-            let mut empty = report.clone();
-            empty.host.targets.clear();
-            match checks(&empty) {
-                Err(PlanError::NothingToDo) => disable(report, target, false),
-                other => other,
-            }
-        }
-        other => other,
-    }?;
-    Ok(render_script(&plan, Phase::Verify, Lang::De))
+    let steps = verify_steps(report, target)?;
+    Ok(render_steps(&steps, Phase::Verify, Lang::De))
 }
 
 /// The way back from the state found now; before a setup the way back that the
@@ -100,7 +85,7 @@ pub fn offers(report: &Report, target: &PlanTarget) -> (bool, bool) {
     // Whether the source folder is usable is told when the plan is opened.
     let set_up = possible(enable(report, target, false, "/quellen"));
     let take_back = possible(disable(report, target, true));
-    // These plans only point to the project's documentation and always exist.
+    // Plans that only point to the project's documentation always exist.
     let on = match target {
         PlanTarget::P2p { a, b } => report.pair(a, b).map(|p| {
             let seen = matches!(
@@ -110,7 +95,9 @@ pub fn offers(report: &Report, target: &PlanTarget) -> (bool, bool) {
             seen || p.routes.iter().any(|r| r.requested)
         }),
         PlanTarget::Unlock { pci, id } => match id {
-            UnlockId::GpuUnlock | UnlockId::TuringUnlock | UnlockId::ResizableBar => None,
+            UnlockId::GpuUnlock | UnlockId::TuringUnlock => None,
+            // On is what the firmware should do anyway, nothing to undo.
+            UnlockId::ResizableBar => return (set_up, false),
             _ => report
                 .card(pci)
                 .and_then(|c| c.unlock(*id))
@@ -206,7 +193,7 @@ mod tests {
         );
         assert_eq!(
             offers(&fresh, &id(BLACKWELL_1, UnlockId::ResizableBar)),
-            (false, true)
+            (false, false)
         );
         assert_eq!(
             offers(&fresh, &id(BLACKWELL_1, UnlockId::GpuUnlock)),
@@ -228,6 +215,20 @@ mod tests {
         let m = installed();
         m.remove("etc/default/grub.d/zz-gpu-unlock.cfg");
         assert_eq!(offers(&m.scan(), &tensor()), (true, true));
+    }
+
+    /// The boot after a trial: the module is there, nothing asks for it.
+    #[test]
+    fn finished_trial_can_be_removed() {
+        let m = installed();
+        m.remove("etc/default/grub.d/zz-gpu-unlock.cfg");
+        m.remove("sys/module/gpu_unlock");
+        m.write("proc/cmdline", "quiet");
+        let report = m.scan();
+        assert_eq!(offers(&report, &tensor()), (true, true));
+        assert!(disable(&report, &tensor(), false).is_err());
+        let script = undo_script(&report, &tensor(), true, "/quellen").unwrap();
+        assert!(script.contains("sudo dpkg --remove gpu-unlock-dkms"));
     }
 
     #[test]

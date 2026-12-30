@@ -1,5 +1,6 @@
 use crate::library::entries;
 use crate::wording;
+use gpu_unlocker::text::Lang;
 use gpu_unlocker::{Report, Sources};
 use std::{
     fs,
@@ -307,7 +308,7 @@ impl System {
                 "{} · {} · {}{}",
                 card.pci,
                 wording::card(card),
-                wording::driver(&card.driver),
+                wording::de(&card.driver),
                 card.driver_version
                     .as_ref()
                     .map(|v| format!(" {v}"))
@@ -316,7 +317,7 @@ impl System {
             for unlock in &card.unlocks {
                 let text = match &unlock.availability {
                     no @ gpu_unlocker::Availability::No { .. } => wording::de(no),
-                    _ => wording::state(unlock.id, &unlock.state),
+                    _ => unlock.state_text(Lang::De),
                 };
                 lines.push(format!("  {} · {text}", wording::de(&unlock.id)));
             }

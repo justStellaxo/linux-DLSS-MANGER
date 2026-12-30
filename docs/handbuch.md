@@ -142,7 +142,7 @@ Wurde ein Skript aus der App geöffnet, steht oben auf der Seite **Einrichtung p
 ### Rückweg
 
 - **Rechner startet nicht mehr:** Im Startmenü den Eintrag bearbeiten (bei GRUB mit der Taste `e`) und die Option `gpu_unlock.targets=…` oder `turing_unlock.targets=…` löschen. Nach einem Probelauf genügt ein normaler Neustart.
-- **Rechner startet:** **Zurücknehmen …** öffnen und das Skript wie beim Einrichten ausführen. Es entfernt die Startoption und auf Wunsch die Pakete. Nach einem beendeten Probelauf fehlt dieser Knopf, weil nichts mehr eingetragen ist. Dann hilft das gespeicherte Rückweg-Skript.
+- **Rechner startet:** **Zurücknehmen …** öffnen und das Skript wie beim Einrichten ausführen. Es entfernt die Startoption und auf Wunsch die Pakete. Nach einem beendeten Probelauf entfernt derselbe Knopf nur noch die Pakete. Auf Systemen ohne Paket des Projekts fehlt er, dort hilft die Anleitung des Projekts.
 - **Karte verhält sich danach noch seltsam:** Rechner ganz ausschalten und vom Strom trennen. Der Tensor-Unlock steht nur in Registern der Karte.
 
 ### Kommandozeile

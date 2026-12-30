@@ -111,12 +111,12 @@ fn evidence(ui: &mut Ui, list: &[Evidence]) {
     }
 }
 
-fn hurdles(ui: &mut Ui, list: &[Hurdle]) {
+fn hurdles(ui: &mut Ui, list: &[Hurdle], id: Option<UnlockId>) {
     for hurdle in list {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(AMBER, "•");
             ui.label(de(hurdle));
-            if let Some(url) = hurdle.url() {
+            if let Some(url) = id.map_or_else(|| hurdle.url(), |id| hurdle.url_for(id)) {
                 link(ui, "Quelle", url);
             }
         });
@@ -157,7 +157,7 @@ fn state_of(report: &Report, target: &PlanTarget) -> Option<String> {
         PlanTarget::Unlock { pci, id } => report
             .card(pci)?
             .unlock(*id)
-            .map(|u| wording::state(*id, &u.state)),
+            .map(|u| u.state_text(Lang::De)),
         PlanTarget::P2p { a, b } => report.pair(a, b).map(|p| de(&p.state)),
     }
 }
@@ -206,15 +206,12 @@ fn unlock_block(ui: &mut Ui, report: &Report, card: &Card, unlock: &Unlock) -> O
         ui.weak(not);
         ui.horizontal_wrapped(|ui| {
             ui.label("Zustand:");
-            ui.colored_label(
-                state_color(ui, &unlock.state),
-                wording::state(unlock.id, &unlock.state),
-            );
+            ui.colored_label(state_color(ui, &unlock.state), unlock.state_text(Lang::De));
             if unlock.after_suspend != AfterSuspend::NoSuspendSeen {
                 ui.weak(format!("· {}", de(&unlock.after_suspend)));
             }
         });
-        hurdles(ui, &unlock.hurdles);
+        hurdles(ui, &unlock.hurdles, Some(unlock.id));
         evidence(ui, &unlock.evidence);
         let target = PlanTarget::Unlock {
             pci: card.pci.clone(),
@@ -244,7 +241,7 @@ fn card_block(ui: &mut Ui, report: &Report, item: &Card) -> Option<View> {
         ui.label(facts.join("  ·  "));
         ui.label(format!(
             "Treiber: {}  ·  Version {}",
-            wording::driver(&item.driver),
+            de(&item.driver),
             item.driver_version.as_deref().unwrap_or("unbekannt")
         ));
         let size = |v: Option<u64>| v.map_or("unbekannt".into(), wording::bytes);
@@ -327,7 +324,7 @@ fn pairs_block(ui: &mut Ui, report: &Report) -> Option<View> {
                             de(&route.availability)
                         ));
                         if route.availability.is_yes() {
-                            hurdles(ui, &route.hurdles);
+                            hurdles(ui, &route.hurdles, None);
                         }
                     }
                     if !closed || offered {
@@ -353,7 +350,7 @@ fn driver_block(ui: &mut Ui, report: &Report) {
         let mut groups: Vec<(String, usize)> = Vec::new();
         for item in report.cards.iter().filter(|c| is_nvidia(c)) {
             let version = item.driver_version.as_deref().unwrap_or("");
-            let text = format!("{} {version}", wording::driver(&item.driver));
+            let text = format!("{} {version}", de(&item.driver));
             match groups.iter_mut().find(|g| g.0 == text) {
                 Some(group) => group.1 += 1,
                 None => groups.push((text, 1)),
@@ -395,9 +392,9 @@ fn driver_block(ui: &mut Ui, report: &Report) {
         ui.weak(format!(
             "Kernel {}  ·  Secure Boot {}  ·  IOMMU {}  ·  Kernel-Protokoll {}",
             host.kernel,
-            wording::secure_boot(host.secure_boot),
-            wording::iommu(host.iommu),
-            wording::log_access(host.kernel_log)
+            de(&host.secure_boot),
+            de(&host.iommu),
+            de(&host.kernel_log)
         ));
     });
 }
@@ -411,7 +408,7 @@ fn without_nvidia(ui: &mut Ui, report: &Report) {
                 "Gefunden: {} · {} · {}",
                 wording::card(item),
                 item.pci,
-                wording::driver(&item.driver)
+                de(&item.driver)
             ));
         }
         ui.weak("Ist doch eine NVIDIA-Karte eingebaut? Dann sieht das System sie nicht. Mögliche Gründe sind eine virtuelle Maschine, ein Container oder eine im BIOS/UEFI abgeschaltete Karte.");
@@ -423,27 +420,16 @@ fn steps(ui: &mut Ui, list: &[Step]) {
     for (at, step) in list.iter().enumerate() {
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{}.", at + 1));
-            ui.label(de(&step.kind));
+            ui.label(de(step));
             if step.reboot && !step.manual {
                 ui.weak("· macht das Skript nicht selbst");
             } else if step.manual {
                 ui.weak("· von Hand");
             }
         });
-        let Some(command) = step.command.as_ref().filter(|c| !c.argv.is_empty()) else {
+        let Some(text) = render_command(step) else {
             continue;
         };
-        let words: Vec<_> = command.argv.iter().map(|w| quote(w)).collect();
-        let mut text = words.join(" ");
-        if step.privilege == Privilege::Root {
-            text.insert_str(0, "sudo ");
-        }
-        if let Some(dir) = &command.cwd {
-            text = format!("cd {}\n{text}", quote(dir));
-        }
-        if let Some(input) = &command.stdin {
-            text += &format!("\nEingabe dafür:\n{}", input.trim_end());
-        }
         egui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
             .corner_radius(5)
@@ -491,7 +477,9 @@ impl View {
                 ..
             }
         );
-        if module {
+        // With nothing entered any more, the packages are all that can go.
+        let choice = self.enable || setup::disable(report, &self.target, false).is_ok();
+        if module && choice {
             card(ui, |ui| self.options(ui));
         }
         let plan = if self.enable {
@@ -550,7 +538,11 @@ impl View {
             card(ui, |ui| {
                 ui.heading("Hürden");
                 ui.weak("Was dem Unlock im Weg steht. Einen Teil davon erledigen die Schritte unten, den Rest musst du vorher selbst klären.");
-                hurdles(ui, &plan.hurdles);
+                let id = match &self.target {
+                    PlanTarget::Unlock { id, .. } => Some(*id),
+                    PlanTarget::P2p { .. } => None,
+                };
+                hurdles(ui, &plan.hurdles, id);
             });
         }
         card(ui, |ui| {
@@ -667,6 +659,12 @@ impl View {
                 } else {
                     ui.weak("Stellt den jetzigen Zustand wieder her.");
                 }
+                if list.is_empty() {
+                    ui.label(
+                        "Keine Schritte. Wer das Modul wieder braucht, richtet den Unlock neu ein.",
+                    );
+                    return;
+                }
                 steps(ui, list);
                 ui.push_id(file, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -704,7 +702,7 @@ fn pending_block(ui: &mut Ui, report: &Report, item: &Pending, busy: bool) -> (O
                 ui.label(format!("Zustand laut letzter Suche: {state}"));
             }
             if item.trial {
-                ui.weak("Es war ein Probelauf. Er endet mit dem nächsten Neustart, das Modul bleibt installiert. Zum Entfernen den Rückweg kopieren, bevor du diesen Hinweis schließt.");
+                ui.weak("Es war ein Probelauf. Er endet mit dem nächsten Neustart, das Modul bleibt installiert. Entfernen lässt es sich danach über „Zurücknehmen …“.");
             }
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -976,11 +974,11 @@ mod tests {
             2
         );
         assert_eq!(page.count("Tensor-Durchsatz (gpu-unlock)"), 3);
-        assert_eq!(
-            page.count("nicht vorhanden"),
-            2,
-            "tensor and BAR of the 3060 Ti"
-        );
+        assert_eq!(page.count("nicht vorhanden"), 1);
+        assert_eq!(page.count("Zurücknehmen …"), 0);
+        // The same size reads the same in every line.
+        assert!(text.contains("BAR1 ist mit 256 MiB kleiner als der Grafikspeicher mit 8,0 GiB"));
+        assert!(!text.contains("0,2 GiB") && !text.contains("0.2 GiB"));
         assert!(text.contains("Kartenpaare · P2P"));
         assert!(text.contains("GNS: Karte nicht unterstützt"));
         assert!(!text.to_lowercase().contains("aktiv"), "{text}");
@@ -1165,13 +1163,32 @@ mod tests {
             "",
         );
         let mut page = Page::new(&m);
-        // The first two belong to Resizable BAR of the other cards.
-        page.click("Zurücknehmen …", 2);
+        page.click("Zurücknehmen …", 0);
         assert!(page.text().contains("dpkg --remove gpu-unlock-dkms"));
         page.click("Auch die Pakete des Projekts entfernen", 0);
         assert!(!page.text().contains("dpkg --remove"));
         page.click("Zurück zur Übersicht", 0);
         assert!(page.text().contains("Kartenpaare · P2P"));
+    }
+
+    #[test]
+    fn finished_trial_and_p2p_checks() {
+        let m = Machine::example();
+        m.write(
+            &format!("lib/modules/{KERNEL}/updates/dkms/gpu_unlock.ko"),
+            "",
+        );
+        let mut page = Page::new(&m);
+        page.click("Zurücknehmen …", 0);
+        let text = page.text();
+        assert!(text.contains("sudo dpkg --remove gpu-unlock-dkms"));
+        assert!(!text.contains("Auch die Pakete"), "no choice left");
+        assert!(text.contains("richtet den Unlock neu ein"));
+        page.click("Zurück zur Übersicht", 0);
+        // Tensor unlock and Resizable BAR of the 3060 Ti come first.
+        page.click("Einrichten …", 2);
+        let text = page.text();
+        assert!(text.contains("für Lesezugriffe") && text.contains("für Schreibzugriffe"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use super::*;
+use super::{unusable::Unusable, *};
 use crate::setup::{self, Pending};
 use crate::{terminal, wording};
 use gpu_unlocker::text::Lang;
@@ -14,6 +14,8 @@ const AMBER: Color32 = Color32::from_rgb(242, 200, 110);
 pub(super) struct Unlocks {
     view: Option<View>,
     pending: Vec<Pending>,
+    /// The list of open checks cannot be read.
+    unusable: Option<Unusable>,
     /// A terminal is being opened.
     busy: bool,
     source_dir: String,
@@ -36,23 +38,20 @@ struct View {
 
 impl Unlocks {
     pub fn new(root: &std::path::Path) -> (Self, String) {
-        let (pending, message) = match setup::load_pending(root) {
-            Ok(list) => (list, String::new()),
-            Err(e) => (
-                Vec::new(),
-                format!("Merkliste offener Prüfungen nicht lesbar: {e:#}"),
-            ),
-        };
+        let list = setup::load_pending(root);
+        let (pending, unusable) = Unusable::split(setup::pending_file(root), list);
+        let message = unusable.as_ref().map(|u| u.why.clone());
         let page = Self {
             view: None,
             pending,
+            unusable,
             busy: false,
             source_dir: setup::source_dir(root),
             path: std::env::var_os("PATH").unwrap_or_default(),
             opened: 0,
             started: 0,
         };
-        (page, message)
+        (page, message.unwrap_or_default())
     }
     /// A plan opens at its top, where the risks are, and so does the list after
     /// a script was started. Going back keeps the place in the list.
@@ -756,6 +755,19 @@ impl Manager {
             ui.weak(format!("Stand {}", wording::time(report.taken_at)));
         });
         ui.label("Hier steht je Karte, welche Freischaltungen es gibt und was davon belegt ist. „Angefordert“ heißt nur, dass eine Einstellung gesetzt ist. „Gemeldet“ heißt, dass Kernel oder Treiber Erfolg melden. Ob es schneller ist, zeigt erst eine Messung.");
+        if let Some(u) = &self.unlocks.unusable
+            && let Some(result) = u.show(ui, "Um wieder Prüfungen zu merken,")
+        {
+            let moved = result.is_ok();
+            self.message = result.unwrap_or_else(|e| e);
+            if moved {
+                self.unlocks.unusable = None;
+                // Scripts may have been started in the meantime.
+                if !self.unlocks.pending.is_empty() {
+                    self.save_pending()
+                }
+            }
+        }
         let mut act = None;
         let mut closed = None;
         for (at, item) in self.unlocks.pending.iter().enumerate() {
@@ -799,6 +811,8 @@ impl Manager {
     fn save_pending(&mut self) {
         if let Err(e) = setup::save_pending(&self.root, &self.unlocks.pending) {
             self.message = format!("Offene Prüfung nicht gespeichert: {e:#}");
+            let list = setup::load_pending(&self.root);
+            self.unlocks.unusable = Unusable::split(setup::pending_file(&self.root), list).1;
         }
     }
 
@@ -1140,6 +1154,37 @@ mod tests {
         page.click("Geprüft, abschließen", 0);
         assert!(!page.text().contains("Einrichtung prüfen"));
         assert!(setup::load_pending(&page.app.root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_list_of_checks_is_kept_and_new_checks_are_not_lost() {
+        let mut page = Page::new(&Machine::example());
+        let file = setup::pending_file(&page.app.root);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"[{").unwrap();
+        let pending = Pending {
+            title: "Einrichtung · Test".into(),
+            target: PlanTarget::Unlock {
+                pci: AMPERE.into(),
+                id: UnlockId::GpuUnlock,
+            },
+            trial: true,
+            boot_id: Some(BOOT.into()),
+            verify: "echo geprüft".into(),
+            undo: Some("echo zurück".into()),
+        };
+        let opened = Ok("xterm".into());
+        page.app.launched(opened, Some(Box::new(pending.clone())));
+        assert!(page.app.message.contains("nicht gespeichert"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"[{");
+        page.draw(vec![]);
+        page.draw(vec![]);
+        assert!(page.text().contains(file.to_str().unwrap()));
+        page.click("Datei beiseitelegen und neu beginnen", 0);
+        assert_eq!(setup::load_pending(&page.app.root).unwrap(), [pending]);
+        let mut files = crate::library::entries(file.parent().unwrap());
+        let kept = files.find(|p| p.extension() == Some("bad".as_ref()));
+        assert_eq!(std::fs::read(kept.unwrap()).unwrap(), b"[{");
     }
 
     #[test]

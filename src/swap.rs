@@ -104,6 +104,36 @@ impl Snapshot {
     }
 }
 pub type History = Vec<(PathBuf, Snapshot)>;
+/// The time in the name of a backup folder.
+fn time(dir: &Path) -> Option<chrono::DateTime<chrono::Local>> {
+    let name = dir.file_name()?.to_str()?;
+    let utc = chrono::NaiveDateTime::parse_from_str(name, "%Y-%m-%d_%H-%M-%S_%f").ok()?;
+    Some(utc.and_utc().into())
+}
+fn folders(data: &Path) -> Vec<PathBuf> {
+    entries(&data.join("backups")).collect()
+}
+/// Local time of a backup, as exact as needed to tell it from the others. Other folder names
+/// stay as they are.
+fn title(dir: &Path, all: &[PathBuf]) -> String {
+    let own = |f: &str| time(dir).map(|t| t.format(f).to_string());
+    [
+        "%d.%m.%Y %H:%M",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y %H:%M:%S%.9f",
+    ]
+    .iter()
+    .filter_map(|f| Some((f, own(f)?)))
+    .find(|(f, text)| {
+        let others = all.iter().filter(|d| d.file_name() != dir.file_name());
+        let mut times = others.filter_map(|d| time(d));
+        !times.any(|t| t.format(f).to_string() == *text)
+    })
+    .map_or_else(
+        || dir.file_name().unwrap_or_default().to_string_lossy().into(),
+        |(_, text)| text,
+    )
+}
 /// Newest first.
 pub fn snapshots(data: &Path) -> History {
     let mut list: Vec<_> = entries(&data.join("backups"))
@@ -609,8 +639,8 @@ pub fn restore(data: &Path, dir: &Path) -> Result<String> {
             })
     }) {
         bail!(
-            "Diese Dateien wurden später noch einmal gewechselt. Zuerst die neuere Sicherung {} UTC wiederherstellen.",
-            newer.file_name().unwrap_or_default().to_string_lossy()
+            "Diese Dateien wurden später noch einmal gewechselt. Zuerst die neuere Sicherung „{}“ wiederherstellen.",
+            title(newer, &folders(data))
         )
     }
     let (count, kept) = restore_inner(data, dir, &mut s)?;

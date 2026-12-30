@@ -204,3 +204,79 @@ fn backups_and_catalog_are_cleaned_by_mouse() {
     assert!(left.len() == 1 && left[0].sha == pinned.sha);
     assert_eq!(fs::read(&path).unwrap(), file(3));
 }
+#[test]
+fn downloads_for_linux_follow_the_libraries_of_the_game() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let data = base.join("data");
+    storage::save(&data.join(TAGS), &["v310.9.16"]).unwrap();
+    let mut app = Manager::new(data);
+    app.page = 2;
+    let buttons = |app: &mut Manager, files: &[usize]| {
+        let root = base.join(format!("game{}", files.len()));
+        fs::create_dir_all(&root).unwrap();
+        for kind in files {
+            let name = format!("{}.3.7.10", NAMES[*kind]);
+            fs::write(root.join(&name), crate::elf::library(&name, true, b"")).unwrap();
+        }
+        // A Windows library changes nothing.
+        fs::write(root.join(NAMES[1]), dll(NAMES[1], [3, 7, 0, 0], b"")).unwrap();
+        CTX.with(Clone::clone)
+            .run_ui(Default::default(), |ui| {
+                app.select(ui, Game::folder(root.clone()))
+            })
+            .textures_delta
+            .clear();
+        let shown = settle(app);
+        sees(&shown, "RR laden");
+        let native = shown.into_iter().map(|(text, _)| text);
+        native
+            .filter(|text| text.ends_with("für Linux-Spiel laden"))
+            .collect::<Vec<_>>()
+    };
+    assert!(buttons(&mut app, &[]).is_empty());
+    assert_eq!(buttons(&mut app, &[14]), ["SR für Linux-Spiel laden"]);
+    assert_eq!(
+        buttons(&mut app, &[14, 16]),
+        ["SR für Linux-Spiel laden", "FG für Linux-Spiel laden"]
+    );
+}
+#[test]
+fn a_damaged_folder_list_is_never_overwritten() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (data, root) = (base.join("data"), base.join("game"));
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let file = data.join("folders.json");
+    let damaged = b"[\"/spiele/a\", \"/spie";
+    fs::write(&file, damaged).unwrap();
+    let mut app = Manager::new(data.clone());
+    assert!(app.message.contains("unvollständig"), "{}", app.message);
+    let e = app.manual.edit(|list| list.push(root.clone())).unwrap_err();
+    assert!(e.contains(file.to_str().unwrap()), "{e}");
+    assert_eq!(fs::read(&file).unwrap(), damaged);
+    CTX.with(Clone::clone)
+        .run_ui(Default::default(), |ui| {
+            app.select(ui, Game::folder(root.clone()))
+        })
+        .textures_delta
+        .clear();
+    app.page = 1;
+    sees(&settle(&mut app), file.to_str().unwrap());
+    let shown = click(&mut app, "Datei beiseitelegen");
+    assert!(!shown.iter().any(|(t, _)| t.contains("beiseitelegen")));
+    let kept = crate::library::entries(&data).find(|p| p.extension() == Some("bad".as_ref()));
+    assert_eq!(fs::read(kept.unwrap()).unwrap(), damaged);
+    app.manual.edit(|list| list.push(root.clone())).unwrap();
+    // Another window has added a folder in the meantime.
+    let other = PathBuf::from("/spiele/b");
+    storage::save(&file, &[&root, &other]).unwrap();
+    app.manual.edit(|list| list.retain(|p| *p != root)).unwrap();
+    assert_eq!(app.manual.list, std::slice::from_ref(&other));
+    // Damaged while the app runs: what it has read before is not lost.
+    fs::write(&file, damaged).unwrap();
+    app.manual.edit(|list| list.clear()).unwrap_err();
+    click(&mut app, "Datei beiseitelegen");
+    assert_eq!(storage::load::<Vec<PathBuf>>(&file).unwrap(), [other]);
+}

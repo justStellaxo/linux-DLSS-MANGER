@@ -43,6 +43,15 @@ pub fn load<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T>
     })?;
     serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!(damage(&bytes, &e)))
 }
+/// Like `load`, but a file that was never written counts as empty.
+pub fn load_or_default<T: serde::de::DeserializeOwned + Default>(
+    path: &std::path::Path,
+) -> Result<T> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        _ => load(path),
+    }
+}
 /// What is wrong with a file, without the English text of the parser.
 fn damage(bytes: &[u8], e: &serde_json::Error) -> String {
     use serde_json::error::Category;

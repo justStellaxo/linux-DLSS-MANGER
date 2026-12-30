@@ -9,6 +9,8 @@ use std::cell::RefCell;
 
 pub struct Backup {
     pub dir: PathBuf,
+    /// See `title`.
+    pub title: String,
     pub snapshot: Snapshot,
     /// Size of the copies.
     pub bytes: u64,
@@ -118,12 +120,18 @@ impl Known<'_> {
                     "Eine andere Sicherung mit derselben Datei ist beschädigt. Eine brauchbare Kopie von {name} liegt vielleicht nur noch hier."
                 ));
             }
-            if let Some(u) = self.pins.of(&row.old).next()
-                && catalog::stored(self.data, &row.old).is_none()
-            {
+            if catalog::stored(self.data, &row.old).is_some() {
+                continue;
+            }
+            if let Some(u) = self.pins.of(&row.old).next() {
                 return Some(format!(
                     "{} verlangt diese Version von {name}, und im Katalog fehlt sie.",
                     u.what
+                ));
+            }
+            if let Some(why) = &self.pins.doubt {
+                return Some(format!(
+                    "{why}. Vielleicht verlangt ein Profil diese Version von {name}, und im Katalog fehlt sie."
                 ));
             }
         }
@@ -134,6 +142,7 @@ impl Known<'_> {
 /// belongs into a worker thread.
 pub fn backups(data: &Path) -> Vec<Backup> {
     let history = snapshots(data);
+    let all = folders(data);
     let known = Known {
         data,
         history: &history,
@@ -144,6 +153,7 @@ pub fn backups(data: &Path) -> Vec<Backup> {
     history
         .iter()
         .map(|(dir, s)| Backup {
+            title: title(dir, &all),
             keep: known.keep(dir, s),
             gone: !s.game.is_dir(),
             bytes: copies(dir)
@@ -161,9 +171,8 @@ pub fn remove(data: &Path, dirs: &[PathBuf]) -> Result<String> {
     let _guard = lock(data)?;
     let (mut count, mut bytes, mut kept) = (0, 0, Vec::new());
     for b in backups(data).into_iter().filter(|b| dirs.contains(&b.dir)) {
-        let name = b.dir.file_name().unwrap_or_default().to_string_lossy();
         if let Some(why) = b.keep {
-            kept.push(format!("{name} UTC bleibt. {why}"));
+            kept.push(format!("Sicherung „{}“ bleibt. {why}", b.title));
             continue;
         }
         load(data, &b.dir)?;

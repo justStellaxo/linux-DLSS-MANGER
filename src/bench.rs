@@ -131,10 +131,7 @@ pub fn recommendation(groups: &[Group], point: usize) -> bool {
 }
 /// The stored runs of a game, none if there is no file yet.
 pub fn load(path: &Path) -> Result<Vec<Run>> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        _ => storage::load(path).context("Gespeicherte Messungen nicht lesbar"),
-    }
+    storage::load_or_default(path).context("Gespeicherte Messungen nicht lesbar")
 }
 /// Adds runs to what the file holds now. A damaged file is never overwritten.
 pub fn add(path: &Path, new: Vec<Run>) -> Result<Vec<Run>> {

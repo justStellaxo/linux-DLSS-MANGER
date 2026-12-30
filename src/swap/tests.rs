@@ -1194,6 +1194,46 @@ fn a_pinned_version_without_a_catalog_copy_stays() {
     p.dlls.insert(t.changes[0].path.clone(), before.sha.clone());
     Book::save(&t.data, &t.game, "Alt", &p, None).unwrap();
     assert_eq!(kept(&t, &first), None);
+    // Without the profiles nobody knows whether one asks for it. The catalog has it, though.
+    let file = crate::book::file(&t.data, &t.game);
+    let whole = fs::read(&file).unwrap();
+    fs::write(&file, b"{").unwrap();
+    assert_eq!(kept(&t, &first), None);
     fs::remove_file(before.path(&t.data)).unwrap();
+    stays(&t, &first, "Profildatei");
+    fs::write(&file, whole).unwrap();
     stays(&t, &first, "Profil „Alt“");
+    fs::remove_file(&file).unwrap();
+    goes(&t, &[&first]);
+}
+#[test]
+fn backups_are_named_by_local_time() {
+    let dir = |name: &str| Path::new("/b").join(name);
+    let local = |f: &str| {
+        let utc = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let utc = utc.and_hms_nano_opt(18, 30, 2, 100_000_000).unwrap();
+        let local: chrono::DateTime<chrono::Local> = utc.and_utc().into();
+        local.format(f).to_string()
+    };
+    let own = dir("2026-12-28_18-30-02_100000000");
+    let mut all = vec![
+        own.clone(),
+        dir("2026-12-28_18-31-02_100000000"),
+        dir("alt"),
+    ];
+    assert_eq!(title(&own, &all), local("%d.%m.%Y %H:%M"));
+    for (other, format) in [
+        ("2026-12-28_18-30-40_000000000", "%d.%m.%Y %H:%M:%S"),
+        ("2026-12-28_18-30-02_200000000", "%d.%m.%Y %H:%M:%S%.9f"),
+    ] {
+        all.push(dir(other));
+        assert_eq!(title(&own, &all), local(format));
+        let mut names: Vec<_> = all.iter().map(|d| title(d, &all)).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all.len());
+    }
+    for other in ["alt", "1", "2026-13-01_00-00-00_1", "2026-12-28"] {
+        assert_eq!(title(&dir(other), &all), other);
+    }
 }

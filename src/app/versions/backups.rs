@@ -13,7 +13,10 @@ fn count(n: usize) -> String {
 }
 impl Manager {
     fn damaged_backup(&mut self, ui: &mut Ui, d: &swap::Damaged) {
-        ui.strong("Sicherung mit unlesbarem Protokoll");
+        ui.strong(format!(
+            "{}    ·    Sicherung mit unlesbarem Protokoll",
+            d.title
+        ));
         ui.monospace(d.dir.display().to_string());
         ui.label(format!("Grund: {}", d.reason));
         if let Some(game) = &d.game {
@@ -111,11 +114,8 @@ impl Manager {
     fn backup(&mut self, ui: &mut Ui, b: &swap::Backup) {
         let (s, dir) = (&b.snapshot, &b.dir);
         line(ui, |ui| {
-            ui.strong(format!(
-                "{} UTC    ·    {}",
-                dir.file_name().unwrap_or_default().to_string_lossy(),
-                s.status()
-            ));
+            ui.strong(format!("{}    ·    {}", b.title, s.status()))
+                .on_hover_text(dir.file_name().unwrap_or_default().to_string_lossy());
             ui.weak(wording::bytes(b.bytes));
         });
         ui.monospace(s.game.display().to_string());

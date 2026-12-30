@@ -1,6 +1,64 @@
 //! What the search of the game folder found, and questions about the folder itself.
-use super::*;
+use super::{unusable::Unusable, *};
 use crate::{book::Book, confirm};
+use anyhow::Context;
+
+/// Folders that the user has added by hand.
+pub(super) struct Folders {
+    pub list: Vec<PathBuf>,
+    file: PathBuf,
+    unusable: Option<Unusable>,
+}
+impl Folders {
+    pub fn new(data: &std::path::Path) -> Self {
+        let file = data.join("folders.json");
+        let (list, unusable) = Unusable::split(file.clone(), Self::read(&file));
+        Self {
+            list,
+            file,
+            unusable,
+        }
+    }
+    fn read(file: &std::path::Path) -> anyhow::Result<Vec<PathBuf>> {
+        storage::load_or_default(file).context("Liste der hinzugefügten Ordner nicht lesbar")
+    }
+    /// Why the list is empty although there is a file.
+    pub fn problem(&self) -> Option<&str> {
+        self.unusable.as_ref().map(|u| u.why.as_str())
+    }
+    /// Changes what the file holds now. A damaged file stays as it is.
+    pub fn edit(&mut self, change: impl FnOnce(&mut Vec<PathBuf>)) -> Result<(), String> {
+        let (list, unusable) = Unusable::split(self.file.clone(), Self::read(&self.file));
+        self.unusable = unusable;
+        if let Some(why) = self.problem() {
+            return Err(format!(
+                "{why}\nDie Datei {} bleibt unverändert. Unter „Spiele“ kannst du sie beiseitelegen.",
+                self.file.display()
+            ));
+        }
+        self.list = list;
+        change(&mut self.list);
+        storage::save(&self.file, &self.list)
+            .map_err(|e| format!("Liste der hinzugefügten Ordner nicht gespeichert: {e:#}"))
+    }
+    /// Shows a damaged list. Returns a message after the user has moved it away.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<String> {
+        let unusable = self.unusable.as_ref()?;
+        let result = unusable.show(ui, "Um wieder Ordner hinzuzufügen,")?;
+        if result.is_ok() {
+            self.unusable = None;
+            // The file may have been damaged after the start. What was read then still counts.
+            if !self.list.is_empty()
+                && let Err(e) = storage::save(&self.file, &self.list)
+            {
+                return Some(format!(
+                    "Liste der hinzugefügten Ordner nicht gespeichert: {e:#}"
+                ));
+            }
+        }
+        Some(result.unwrap_or_else(|e| e))
+    }
+}
 
 pub(super) fn findings(ui: &mut Ui, inv: &Inventory) {
     let reasons = inv.reasons();

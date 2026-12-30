@@ -332,6 +332,8 @@ Ist die Messdatei eines Spiels beschädigt, überschreibt die App sie nicht. Die
 
 ## Sicherungen und Daten
 
+Ist die Liste der von Hand hinzugefügten Ordner oder die Merkliste offener Unlock-Prüfungen beschädigt, überschreibt die App sie nicht. Unter **Spiele** oder **Unlocks** stehen Grund und Ort. **Datei beiseitelegen und neu beginnen** benennt sie um, sie bleibt mit der Endung `.bad` erhalten.
+
 Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerliste, Profile, Messdaten, Sicherungen, der letzte Startbericht und die Protokolle der letzten Läufe je Spiel. Diese Daten gehören zum Benutzer. Sicherungen können proprietäre Originaldateien enthalten. Nicht weitergeben oder ins Repository einchecken.
 
 Für die Rückkehr zum Original genügt es meist, ein Profil ohne DLL-Auswahl zu aktivieren. Einzelne Wechsel lassen sich unter **Sicherungen** zurücknehmen. Bei mehreren Wechseln derselben Datei zuerst die jüngste Sicherung wiederherstellen. Die App nennt sie, falls eine ältere gewählt wurde.
@@ -347,7 +349,7 @@ Steht ein Vorgang auf „Durch spätere Wechsel erledigt“, ist die Datei danac
 
 ### Sicherungen aufräumen
 
-Jeder Wechsel legt eine eigene Sicherung an, mit bis zu 60 MB je Datei. Oben auf der Seite **Sicherungen** steht, wie viel Platz sie belegen und wie viel davon nicht mehr benötigt wird. Solche Sicherungen lassen sich einzeln mit **Entfernen** oder gesammelt mit **Nicht mehr benötigte entfernen** löschen, jeweils nach einer Rückfrage. Spieldateien ändern sich dabei nicht. Während eines Wechsels oder Spielstarts ist das Entfernen gesperrt.
+Jeder Wechsel legt eine eigene Sicherung an, mit bis zu 60 MB je Datei. Als Name zeigt die App Datum und Uhrzeit in Ortszeit, bei mehreren in derselben Minute genauer. Beim Zeigen mit der Maus erscheint der Ordnername. Oben auf der Seite **Sicherungen** steht, wie viel Platz sie belegen und wie viel davon nicht mehr benötigt wird. Solche Sicherungen lassen sich einzeln mit **Entfernen** oder gesammelt mit **Nicht mehr benötigte entfernen** löschen, jeweils nach einer Rückfrage. Spieldateien ändern sich dabei nicht. Während eines Wechsels oder Spielstarts ist das Entfernen gesperrt.
 
 Bei jeder anderen Sicherung steht, warum sie bleibt:
 
@@ -356,7 +358,7 @@ Bei jeder anderen Sicherung steht, warum sie bleibt:
 - Im Spiel liegt noch die eingewechselte Version, obwohl der Vorgang abgeschlossen ist, oder ein späterer Wechsel baut auf ihr auf.
 - Ein anderes Protokoll ist nicht lesbar und könnte zu diesem Spiel gehören.
 - Eine andere Sicherung braucht dieselbe Datei, und ihre eigene Kopie ist beschädigt.
-- Ein Profil verlangt diese Version, und im Katalog fehlt sie.
+- Ein Profil verlangt diese Version, und im Katalog fehlt sie. Das nimmt die App vorsorglich auch an, wenn sich nicht alle Profildateien lesen lassen.
 - Die Datei im Spiel lässt sich nicht lesen.
 
 Gelöscht werden nur die gesicherten Dateien. Das kleine Protokoll bleibt im Datenordner, erscheint aber nicht mehr in der Liste. Daran erkennt die App weiterhin, welche Datei das Original des Spiels ist. Sicherungen mit unlesbarem Protokoll entfernt die App nie. Bricht das Entfernen ab, bleibt der Eintrag stehen und lässt sich noch einmal entfernen.

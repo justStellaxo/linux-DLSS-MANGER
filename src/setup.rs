@@ -1,6 +1,6 @@
 //! Plans for the page and the command line, and what was started from the app.
 use crate::storage;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gpu_unlocker::text::Lang;
 use gpu_unlocker::*;
 use serde::{Deserialize, Serialize};
@@ -131,19 +131,18 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join("unlocks")
 }
 
-fn pending_file(root: &Path) -> PathBuf {
+pub fn pending_file(root: &Path) -> PathBuf {
     dir(root).join("offen.json")
 }
 
 pub fn load_pending(root: &Path) -> Result<Vec<Pending>> {
-    let file = pending_file(root);
-    if !file.exists() {
-        return Ok(Vec::new());
-    }
-    storage::load(&file)
+    storage::load_or_default(&pending_file(root))
+        .context("Merkliste offener Prüfungen nicht lesbar")
 }
 
+/// Fails if the list on the disk is damaged. It may hold the way back of an earlier unlock.
 pub fn save_pending(root: &Path, list: &[Pending]) -> Result<()> {
+    load_pending(root)?;
     crate::terminal::private_dir(&dir(root))?;
     storage::save(&pending_file(root), &list)
 }
@@ -264,5 +263,10 @@ mod tests {
         assert_eq!(entry.restarted(Some("a")), Some(false));
         assert_eq!(entry.restarted(Some("b")), Some(true));
         assert_eq!(entry.restarted(None), None);
+        let file = pending_file(t.path());
+        std::fs::write(&file, b"[{\"title\"").unwrap();
+        let e = save_pending(t.path(), &[entry]).unwrap_err();
+        assert!(format!("{e:#}").contains("unvollständig"), "{e:#}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"[{\"title\"");
     }
 }

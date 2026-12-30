@@ -93,8 +93,8 @@ pub fn uses(data: &Path) -> Uses {
     }
     if let Some(d) = swap::damaged(data).iter().find(|d| !d.released) {
         uses.doubt = Some(format!(
-            "Das Protokoll der Sicherung {} ist nicht lesbar",
-            d.dir.display()
+            "Das Protokoll der Sicherung „{}“ ist nicht lesbar",
+            d.title
         ))
     }
     uses
@@ -250,7 +250,7 @@ mod tests {
         }
         fs::write(&journal, &whole[..40]).unwrap();
         let e = t.remove(&[&old, &new]).unwrap_err().to_string();
-        assert!(e.contains(dir.to_str().unwrap()), "{e}");
+        assert!(e.contains(&swap::damaged(&t.data)[0].title), "{e}");
         fs::write(&journal, &whole).unwrap();
         assert!(t.remove(&[&old, &new]).unwrap().starts_with("Keine"));
         assert!(t.has(&old) && t.has(&new));

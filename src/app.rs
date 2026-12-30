@@ -5,6 +5,7 @@ mod overview;
 mod profiles;
 pub mod theme;
 mod unlocks;
+mod unusable;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::{
@@ -60,7 +61,7 @@ pub struct Manager {
     rx: Receiver<Event>,
     games: Vec<Game>,
     game: Option<Game>,
-    manual: Vec<PathBuf>,
+    manual: folder::Folders,
     query: String,
     inventory: Option<Inventory>,
     system: Option<System>,
@@ -81,8 +82,9 @@ pub struct Manager {
 impl Manager {
     pub fn new(root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
-        let manual = storage::load(&root.join("folders.json")).unwrap_or_default();
+        let manual = folder::Folders::new(&root);
         let (unlocks, message) = unlocks::Unlocks::new(&root);
+        let message = manual.problem().map_or(message, String::from);
         Self {
             measure: Default::default(),
             editor: Default::default(),
@@ -356,7 +358,7 @@ impl Manager {
         });
     }
     fn refresh(&mut self, ui: &Ui) {
-        let paths = self.manual.clone();
+        let paths = self.manual.list.clone();
         self.loading = true;
         self.work(ui, move || Event::Library(library::discover(paths)));
         self.work(ui, || Event::System(system::detect()));
@@ -405,11 +407,13 @@ impl Manager {
             .and_then(|p| p.canonicalize().ok())
             && path.parent().is_some()
         {
-            if !self.manual.contains(&path) {
-                self.manual.push(path.clone())
-            }
-            if let Err(e) = storage::save(&self.root.join("folders.json"), &self.manual) {
-                self.message = e.to_string();
+            let added = self.manual.edit(|list| {
+                if !list.contains(&path) {
+                    list.push(path.clone())
+                }
+            });
+            if let Err(e) = added {
+                self.message = e;
                 return;
             }
             self.select(ui, Game::folder(path));
@@ -430,6 +434,9 @@ impl Manager {
                 self.refresh(ui)
             }
         });
+        if let Some(text) = self.manual.show(ui) {
+            self.message = text
+        }
         let q = self.query.to_lowercase();
         let mut picked = None;
         egui::ScrollArea::vertical()
@@ -507,13 +514,11 @@ impl Manager {
                     if ui.button("Neu prüfen").clicked() {
                         self.select(ui, g.clone())
                     }
-                    if self.manual.contains(&g.root)
+                    if self.manual.list.contains(&g.root)
                         && ui.button("Ordner aus Liste lösen").clicked()
                     {
-                        self.manual.retain(|p| p != &g.root);
-                        if let Err(e) = storage::save(&self.root.join("folders.json"), &self.manual)
-                        {
-                            self.message = e.to_string()
+                        if let Err(e) = self.manual.edit(|list| list.retain(|p| p != &g.root)) {
+                            self.message = e
                         }
                         self.game = None;
                         self.inventory = None;

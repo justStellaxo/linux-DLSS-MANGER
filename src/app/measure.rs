@@ -1,4 +1,4 @@
-use super::*;
+use super::{unusable::Unusable, *};
 use crate::{
     bench::{self, Run},
     profile,
@@ -17,23 +17,24 @@ pub(super) struct Measure {
     stable: bool,
     confirmed: bool,
     pending: bool,
-    /// Why the stored runs cannot be read.
-    failed: Option<String>,
+    /// The stored runs cannot be read.
+    failed: Option<Unusable>,
     base: f64,
     after: f64,
     precision: usize,
 }
 impl Measure {
     pub fn load(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
-        *self = Self::default();
-        match bench::load(path) {
-            Ok(runs) => self.runs = runs,
-            Err(e) => {
-                self.failed = Some(format!("{e:#}"));
-                return Err(e);
-            }
+        let (runs, failed) = Unusable::split(path.into(), bench::load(path));
+        *self = Self {
+            runs,
+            failed,
+            ..Default::default()
+        };
+        match &self.failed {
+            Some(u) => Err(anyhow::anyhow!(u.why.clone())),
+            None => Ok(()),
         }
-        Ok(())
     }
     pub fn compute(&mut self, ui: &mut Ui) {
         ui.collapsing("Tensor-Durchsatz vergleichen",|ui|{
@@ -96,22 +97,12 @@ impl Manager {
         let path = self.runs_path(g);
         let system = system_key(g, sys);
         let m = &mut self.measure;
-        if let Some(why) = &m.failed {
-            let mut new = false;
-            card(ui, |ui| {
-                ui.colored_label(Color32::LIGHT_RED, why);
-                ui.monospace(path.display().to_string());
-                ui.label("Die App überschreibt diese Datei nicht. Für neue Messungen kannst du sie beiseitelegen. Sie bleibt dann im selben Ordner erhalten und endet auf .bad.");
-                new = ui.button("Datei beiseitelegen und neu beginnen").clicked();
-            });
-            if new {
-                self.message = match storage::set_aside(&path).and_then(|kept| {
-                    self.measure.load(&path)?;
-                    Ok(kept)
-                }) {
-                    Ok(kept) => format!("Alte Messdatei aufbewahrt: {}", kept.display()),
-                    Err(e) => format!("{e:#}"),
-                }
+        if let Some(u) = &m.failed {
+            if let Some(result) = u.show(ui, "Für neue Messungen") {
+                let loaded = self.measure.load(&path);
+                self.message = result
+                    .and_then(|text| loaded.map(|_| text).map_err(|e| format!("{e:#}")))
+                    .unwrap_or_else(|e| e)
             }
             return;
         }
@@ -286,7 +277,7 @@ fn stored_runs_load_and_still_belong_to_the_same_driver() {
     let mut measure = Measure::default();
     std::fs::write(&file, &old[..99]).unwrap();
     assert!(measure.load(&file).is_err());
-    let why = measure.failed.as_ref().unwrap();
+    let why = &measure.failed.as_ref().unwrap().why;
     assert!(why.contains("unvollständig"), "{why}");
     std::fs::write(&file, old).unwrap();
     measure.load(&file).unwrap();

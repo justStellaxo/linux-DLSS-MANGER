@@ -13,6 +13,8 @@ const SEEN: &str = "journal.gesehen";
 pub struct Damaged {
     /// Backup folder, or the folder of all backups if that is unreadable.
     pub dir: PathBuf,
+    /// See `super::title`.
+    pub title: String,
     pub reason: String,
     /// Only if the rest of the journal still names it.
     pub game: Option<PathBuf>,
@@ -23,7 +25,8 @@ pub struct Damaged {
 impl Damaged {
     pub fn block(&self) -> String {
         format!(
-            "Das Protokoll einer Sicherung für dieses Spiel ist nicht lesbar. Ob ein Wechsel offen ist, lässt sich nicht feststellen. Im DLSS Manager unter „Sicherungen“ ansehen: {}",
+            "Das Protokoll der Sicherung „{}“ für dieses Spiel ist nicht lesbar. Ob ein Wechsel offen ist, lässt sich nicht feststellen. Im DLSS Manager unter „Sicherungen“ ansehen: {}",
+            self.title,
             self.dir.display()
         )
     }
@@ -39,11 +42,13 @@ fn game(bytes: &[u8]) -> Option<PathBuf> {
 }
 pub fn damaged(data: &Path) -> Vec<Damaged> {
     let root = data.join("backups");
+    let folders = super::folders(data);
     let new = |dir: PathBuf, reason: String, bytes: Vec<u8>| {
         let seen = fs::read_to_string(dir.join(SEEN));
         Damaged {
             game: game(&bytes),
             released: seen.is_ok_and(|s| s == hash(&bytes)),
+            title: super::title(&dir, &folders),
             dir,
             reason,
             bytes,

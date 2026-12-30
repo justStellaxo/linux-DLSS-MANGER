@@ -1,3 +1,4 @@
+mod measure;
 mod profiles;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -17,6 +18,7 @@ enum Event {
         Inventory,
         Vec<(PathBuf, Result<crate::catalog::Item, String>)>,
     ),
+    Measured(PathBuf, Result<Vec<crate::bench::Run>, String>),
     Operation(String),
     Info(String),
 }
@@ -31,6 +33,7 @@ const PAGES: [&str; 7] = [
 ];
 const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
+    measure: measure::Measure,
     editor: profiles::Editor,
     versions: versions::Versions,
     root: PathBuf,
@@ -53,6 +56,7 @@ impl Manager {
         let (tx, rx) = mpsc::channel();
         let manual = storage::load(&root.join("folders.json")).unwrap_or_default();
         Self {
+            measure: Default::default(),
             editor: Default::default(),
             versions: versions::Versions::new(&root),
             root,
@@ -91,6 +95,7 @@ impl Manager {
                         self.inventory = Some(inv)
                     }
                 }
+                Event::Measured(path, res) => self.measured(path, res),
                 Event::Operation(msg) => {
                     self.versions.done(&self.root);
                     if let Some(game) = self.game.clone() {
@@ -170,9 +175,8 @@ impl Manager {
                             2 => self.catalog_page(ui),
                             6 => self.backups_page(ui),
                             5 => self.system_page(ui),
-                            _ => {
-                                ui.weak("Noch in Entwicklung");
-                            }
+                            4 => self.measurements(ui),
+                            _ => unreachable!(),
                         }
                     });
             });
@@ -235,6 +239,9 @@ impl Manager {
         self.message.clear();
         if self.game.as_ref().is_none_or(|g| g.root != dir) {
             self.versions.reset();
+            if let Err(e) = self.measure.load(&self.runs_path(&game)) {
+                self.message = e.to_string()
+            }
             if let Err(e) = self.editor.load(&self.root, &game) {
                 self.message = e.to_string()
             }

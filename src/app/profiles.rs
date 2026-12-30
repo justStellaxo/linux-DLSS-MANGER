@@ -7,7 +7,7 @@ pub(super) struct Editor {
     book: Book,
     pub draft: Profile,
     pub name: String,
-    ack: bool,
+    pub ack: bool,
     broken: bool,
 }
 impl Editor {

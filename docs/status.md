@@ -6,4 +6,5 @@
 | B | Basis umgesetzt | 6 Tests einschließlich Steam-Manifest, fünf weiterer Launcher-Formate, rekursiver Suche und simulierter Treiberbindung bestanden. Mehrere echte GPUs und die Ausführung im Flatpak sind noch zu prüfen. |
 | C | Dateipfad getestet | 8 lokale Tests und 2 gesonderte Integrationsprüfungen erfolgreich. Live-Katalog mit FG-Abruf und isolierter Tausch von SR, RR und FG 310.9.16 mit verändertem Testanhang, Update-Konflikt und Wiederaufnahme. Keine DLL ausgeführt. |
 | D | Profilstarter getestet | 13 lokale Modultests und ein Prozessstart mit kontrollierter Umgebung. Anti-Cheat-Marker verhinderten den zweiten Start. Steam, Proton und externe Layer auf Spielhardware bleiben offen. |
-| E–G | Offen | Entwicklung setzt mit Messreihen und Freigabeprüfung fort. |
+| E | Messauswertung umgesetzt | 16 reguläre Tests bestanden. CSV-Berechnung und Auswahl stabiler Messreihen mit synthetischen Daten geprüft. FG, HDR und Tensor-Leistung auf echter Hardware bleiben offen. |
+| F–G | Offen | Entwicklung prüft Paket und Installation. |

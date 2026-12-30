@@ -1,4 +1,5 @@
 mod app;
+mod bench;
 mod catalog;
 mod library;
 mod profile;

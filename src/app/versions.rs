@@ -274,3 +274,21 @@ impl Versions {
         })
     }
 }
+impl Versions {
+    pub fn snapshot(&self) -> (BTreeMap<PathBuf, String>, String) {
+        let mut paths = BTreeMap::new();
+        let mut labels = Vec::new();
+        for (path, item) in &self.installed {
+            if let Ok(i) = item {
+                paths.insert(path.clone(), i.sha.clone());
+                labels.push(format!(
+                    "{} {} · {}",
+                    ["SR", "RR", "FG"][i.kind],
+                    i.version,
+                    &i.sha[..8]
+                ));
+            }
+        }
+        (paths, labels.join("  /  "))
+    }
+}

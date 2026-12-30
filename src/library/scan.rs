@@ -81,6 +81,8 @@ pub struct Inventory {
     pub update: SteamUpdate,
     /// Steam's numbers of the game and the installed builds.
     pub steam: BTreeMap<u32, u64>,
+    /// Swaps from another folder that may belong here. Filled by `confirm::inventory`.
+    pub moved: Vec<crate::swap::Moved>,
     /// Most likely installation folder. May lie above the searched folder.
     pub game_root: PathBuf,
     /// `game_root` is a guess. The surrounding folders were searched as well.

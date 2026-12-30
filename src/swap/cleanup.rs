@@ -18,6 +18,8 @@ pub struct Backup {
     pub gone: bool,
     /// The game was updated and still holds our version. See `UPDATED`.
     pub updated: bool,
+    /// Where the game probably is now.
+    pub moved: Option<PathBuf>,
     /// Why the copies have to stay.
     pub keep: Option<String>,
 }
@@ -50,6 +52,7 @@ struct Known<'a> {
     pins: usage::Uses,
     /// Answers of `last_copy`, because it reads large files.
     checked: RefCell<BTreeMap<String, bool>>,
+    search: &'a Search<'a>,
 }
 impl Known<'_> {
     /// Another swap needs this content for its way back and has no intact copy of its own.
@@ -88,6 +91,9 @@ impl Known<'_> {
         }
         if copies(dir).is_empty() {
             return None;
+        }
+        if let Some(root) = self.search.of(s) {
+            return Some(elsewhere(root));
         }
         // A swap that cannot be read may have continued one of these.
         let unread = |d: &Damaged| !d.released && d.game.as_ref().is_none_or(|g| s.concerns(g));
@@ -145,7 +151,9 @@ impl Known<'_> {
 pub fn backups(data: &Path) -> Vec<Backup> {
     let history = snapshots(data);
     let all = folders(data);
+    let search = Search::new(data, &history);
     let known = Known {
+        search: &search,
         data,
         history: &history,
         damaged: damaged(data),
@@ -159,6 +167,7 @@ pub fn backups(data: &Path) -> Vec<Backup> {
             keep: known.keep(dir, s),
             gone: !s.game.is_dir(),
             updated: !doubtful(s).is_empty(),
+            moved: search.of(s).map(Path::to_owned),
             bytes: copies(dir)
                 .iter()
                 .filter_map(|p| Some(p.symlink_metadata().ok()?.len()))

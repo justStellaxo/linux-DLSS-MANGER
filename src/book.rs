@@ -53,6 +53,15 @@ pub struct Book {
 pub fn file(data: &Path, root: &Path) -> PathBuf {
     data.join("profiles").join(format!("{}.json", id(root)))
 }
+/// Folders with a profile file that still counts.
+pub fn roots(data: &Path) -> Vec<PathBuf> {
+    library::entries(&data.join("profiles"))
+        .filter_map(|p| {
+            let b = Book::read(&p).ok()?;
+            (p == file(data, &b.root) && b.moved.is_none()).then_some(b.root)
+        })
+        .collect()
+}
 pub fn global_file(data: &Path) -> PathBuf {
     data.join("global.json")
 }
@@ -305,16 +314,20 @@ impl Book {
         })
     }
     /// The profiles in effect after a takeover, for starters that still name the old folder.
-    pub fn follow(self, data: &Path) -> Result<Self> {
-        let Some(root) = &self.moved else {
-            return Ok(self);
-        };
-        let b = Self::read(&file(data, root)).context("Übernommene Profile nicht gefunden")?;
-        ensure!(
-            b.root == *root && self.root.starts_with(root) && b.moved.is_none(),
-            "Verweis auf den neuen Spielordner ungültig"
-        );
-        Ok(b)
+    pub fn follow(mut self, data: &Path) -> Result<Self> {
+        // A game may be moved more than once.
+        for _ in 0..20 {
+            let Some(root) = &self.moved else {
+                return Ok(self);
+            };
+            let b = Self::read(&file(data, root)).context("Übernommene Profile nicht gefunden")?;
+            ensure!(
+                b.root == *root,
+                "Verweis auf den neuen Spielordner ungültig"
+            );
+            self = b
+        }
+        bail!("Verweis auf den neuen Spielordner ungültig")
     }
     pub fn current(data: &Path, root: &Path) -> Result<Self> {
         Self::open(data, root)?.follow(data)
@@ -322,16 +335,8 @@ impl Book {
     /// Folders inside `root` with own profiles, for example from versions that took the
     /// program folder for the game.
     pub fn former(data: &Path, root: &Path) -> Vec<PathBuf> {
-        library::entries(&data.join("profiles"))
-            .filter_map(|p| {
-                let b = Self::read(&p).ok()?;
-                (p == file(data, &b.root)
-                    && b.root != root
-                    && b.root.starts_with(root)
-                    && b.moved.is_none())
-                .then_some(b.root)
-            })
-            .collect()
+        let all = roots(data).into_iter();
+        all.filter(|r| r != root && r.starts_with(root)).collect()
     }
     /// Copies profiles, active state and measurements of `old` to `root`. Nothing is deleted.
     /// Pinned files and backups use full paths and stay valid.
@@ -340,18 +345,65 @@ impl Book {
             old != root && old.starts_with(root),
             "Der alte Ordner gehört nicht zu diesem Spiel"
         );
-        let source = Self::open(data, old)?;
         let part = old.strip_prefix(root)?.display().to_string();
+        Self::copy(data, root, Self::open(data, old)?, &part)
+    }
+    /// The same for a game folder that is at another place now, `from` became `to`. Files in the
+    /// profiles get their new path.
+    pub fn move_along(data: &Path, root: &Path, from: &Path, to: &Path) -> Result<String> {
+        if !file(data, from).try_exists()? {
+            return Ok("Profile waren für den alten Ordner nicht gespeichert.".into());
+        }
+        // They may have been taken over for the folder above before.
+        let source = Self::open(data, from).and_then(|b| b.follow(data));
+        let mut source = match source {
+            Ok(b) if b.root == root => return Ok("Die Profile waren schon übertragen.".into()),
+            Ok(b) => b,
+            Err(e) => {
+                return Ok(format!(
+                    "Die alten Profile sind nicht lesbar und wurden nicht übernommen ({e:#})."
+                ));
+            }
+        };
+        let (mut from, mut to) = (from, to);
+        while from != source.root
+            && from.file_name() == to.file_name()
+            && let (Some(a), Some(b)) = (from.parent(), to.parent())
+        {
+            (from, to) = (a, b)
+        }
+        for p in source.profiles.values_mut().chain(&mut source.active) {
+            let place = |path: PathBuf| match path.strip_prefix(from) {
+                Ok(rel) => to.join(rel),
+                Err(_) => path,
+            };
+            let dlls = std::mem::take(&mut p.dlls).into_iter();
+            p.dlls = dlls.map(|(path, sha)| (place(path), sha)).collect()
+        }
+        Self::copy(data, root, source, "verschoben")
+    }
+    fn copy(data: &Path, root: &Path, source: Self, part: &str) -> Result<String> {
+        let old = &source.root;
         let runs = |root: &Path| data.join("runs").join(format!("{}.json", id(root)));
-        let mut text =
-            format!("Profile aus „{part}“ übernommen. Die alten Dateien bleiben erhalten.");
+        let mut text = "Profile übernommen. Die alten Dateien bleiben erhalten.".to_owned();
         if runs(old).is_file() {
             if runs(root).exists() {
                 text += "\nDie Messungen des alten Ordners wurden nicht übernommen, weil für dieses Spiel schon eigene vorhanden sind."
             }
             storage::keep_copy(&runs(old), &runs(root))?;
         }
+        let fresh = !file(data, root).try_exists()?;
         Self::update(data, root, |b| {
+            // Only the default for new games, the user has not chosen it here.
+            if fresh {
+                b.profiles
+                    .retain(|name, _| !source.profiles.contains_key(name))
+            }
+            // The game was here before and has come back.
+            if b.moved.take().is_some() {
+                b.active = None;
+                b.active_damaged = None
+            }
             let free = |b: &Self, name: &str| {
                 let mut name = name.to_owned();
                 while b.profiles.contains_key(&name) || b.damaged.contains_key(&name) {

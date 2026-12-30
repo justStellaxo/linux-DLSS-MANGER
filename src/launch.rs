@@ -9,7 +9,9 @@ use crate::{
         self, INDICATOR, Plan,
         support::{self, Feature, Support},
     },
-    storage, swap, system,
+    storage,
+    swap::{self, Place},
+    system,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -91,6 +93,85 @@ struct Start {
     /// What the logs of this run are compared with later.
     run: evidence::Record,
 }
+const MOVED: &str = "Das Spiel im DLSS Manager unter „Spiele“ am neuen Ort öffnen, die Frage zum Verschieben beantworten oder dort ein Profil aktivieren.";
+const INCOMPLETE: &str = "Der Spielordner ließ sich nicht vollständig prüfen, und im Spiel liegen getauschte DLLs. Ob ein Anti-Cheat vorhanden ist, bleibt damit unklar.";
+/// Files in the game that are not its own.
+struct Files<'a> {
+    data: &'a Path,
+    root: &'a Path,
+    swapped: Vec<PathBuf>,
+}
+impl<'a> Files<'a> {
+    fn of(data: &'a Path, history: &swap::History, root: &'a Path) -> Result<Self> {
+        let mut swapped = swap::swapped(history, root);
+        // A swap from another folder may have come along with the game.
+        swapped.extend(swap::moved(data, root).into_iter().flat_map(|m| m.held));
+        let short = |p: &PathBuf| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        if let Some(p) = swap::unreadable(history, root).first() {
+            bail!(
+                "Eine getauschte Datei lässt sich nicht lesen: {}. Die Zugriffsrechte der Datei und ihrer Ordner prüfen.",
+                short(p)
+            )
+        }
+        Ok(Self {
+            data,
+            root,
+            swapped,
+        })
+    }
+    fn inventory(&self) -> library::Inventory {
+        confirm::inventory(self.data, self.root)
+    }
+}
+/// A start without a profile. Swapped files need the same checks as with one, a game with its own
+/// files needs none.
+fn unprofiled(data: &Path, history: &swap::History, root: &Path, start: &mut Start) -> Result<()> {
+    if root.canonicalize().ok().as_deref() != Some(root) {
+        // The game runs from somewhere else, and its swapped files may be there as well.
+        if swap::touched(history, root).is_empty() {
+            return Ok(());
+        }
+        match swap::place(data, history, root) {
+            Place::Held(at) => bail!(swap::elsewhere(&at)),
+            Place::Clean(at) => start.notes.push(format!(
+                "Das Spiel liegt jetzt in {} und hat dort eigene DLLs. Dort den Profilstarter neu kopieren.",
+                at.display()
+            )),
+            Place::Unknown => bail!(
+                "Der Spielordner {} fehlt oder wurde verschoben, und darin waren DLLs getauscht. {MOVED}",
+                root.display()
+            ),
+        }
+        return Ok(());
+    }
+    let files = Files::of(data, history, root)?;
+    if files.swapped.is_empty() {
+        return Ok(());
+    }
+    let inv = files.inventory();
+    ensure!(
+        inv.update != SteamUpdate::Running,
+        "{}",
+        inv.update.reason().unwrap_or_default()
+    );
+    ensure!(
+        inv.protected.is_empty(),
+        "Anti-Cheat gefunden, und im Spiel liegen getauschte DLLs. Damit droht eine Kontosperre. Im DLSS Manager ein Profil ohne DLL-Auswahl aktivieren, das holt die Originale zurück.\n{}",
+        confirm::short(&inv.reasons())
+    );
+    ensure!(
+        !inv.incomplete,
+        "{INCOMPLETE}\n{}",
+        confirm::short(&inv.reasons())
+    );
+    let names = files.swapped.iter();
+    let names = names.map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string());
+    start.notes.push(format!(
+        "Im Spiel liegen noch getauschte DLLs: {}. Für die Originale im DLSS Manager ein Profil ohne DLL-Auswahl aktivieren.",
+        names.collect::<Vec<_>>().join(", ")
+    ));
+    Ok(())
+}
 /// Decides what may run. An error means the game must not start.
 fn prepare(
     data: &Path,
@@ -123,7 +204,13 @@ fn prepare(
         start
             .notes
             .push("Kein gespeichertes Profil gefunden. Das Spiel startet ohne Profil.".into());
-        return Ok(());
+        // Without the profile only the backups still tell which game this is.
+        let mut games = history.iter().map(|(_, s)| &s.game);
+        let Some(root) = games.find(|g| profile::id(g) == key) else {
+            return Ok(());
+        };
+        start.game = root.clone();
+        return unprofiled(data, &history, root, start);
     }
     let book = Book::read(&file)
         .context("Profile nicht lesbar, festgelegte DLLs lassen sich nicht prüfen. Das Spiel im DLSS Manager öffnen")?;
@@ -160,19 +247,16 @@ fn prepare(
                 .notes
                 .push("Kein Profil aktiv. Das Spiel startet ohne Profil.".into());
         }
-        return Ok(());
+        return unprofiled(data, &history, &book.root, start);
     };
     // Pinned files and installed proxies only make sense together with the checks below.
     let bound = p.pins().next().is_some() || p.proxy_mod();
     if book.root.canonicalize().ok().as_ref() != Some(&book.root) {
-        ensure!(
-            !bound,
-            "Der Spielordner wurde verschoben. Das Spiel im DLSS Manager neu auswählen und dort ein Profil aktivieren."
-        );
+        ensure!(!bound, "Der Spielordner wurde verschoben. {MOVED}");
         start
             .notes
             .push("Der Spielordner wurde verschoben. Das Spiel startet ohne Profil.".into());
-        return Ok(());
+        return unprofiled(data, &history, &book.root, start);
     }
     // An update that only waits changes no files yet, and pinned files are compared below.
     let update = library::update(&book.root);
@@ -201,10 +285,11 @@ fn prepare(
             return Ok(());
         }
     };
-    let swapped = !swap::swapped(&history, &book.root).is_empty();
+    let files = Files::of(data, &history, &book.root)?;
+    let swapped = !files.swapped.is_empty();
     let options = !plan.env.is_empty() || !plan.wrappers.is_empty();
     if options || bound || swapped {
-        let inv = confirm::inventory(data, &book.root);
+        let inv = files.inventory();
         if !inv.protected.is_empty() {
             ensure!(
                 !p.mods() && !swapped,
@@ -217,12 +302,13 @@ fn prepare(
             )];
             return Ok(());
         }
-        if inv.incomplete && (options || bound) {
+        if inv.incomplete {
             ensure!(
                 !bound,
                 "Der Spielordner ließ sich nicht vollständig prüfen, das Profil verlangt aber bestimmte Dateien.\n{}",
                 confirm::short(&inv.reasons())
             );
+            ensure!(!swapped, "{INCOMPLETE}\n{}", confirm::short(&inv.reasons()));
             start.notes = vec![format!(
                 "Der Spielordner ließ sich nicht vollständig prüfen. Das Spiel startet ohne Profiloptionen.\n{}",
                 confirm::short(&inv.reasons())

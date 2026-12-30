@@ -81,7 +81,14 @@ pub fn pins(data: &Path) -> Uses {
 /// Profiles, swapped files, backups and interrupted swaps.
 pub fn uses(data: &Path) -> Uses {
     let mut uses = pins(data);
-    for (_, s) in swap::snapshots(data) {
+    let history = swap::snapshots(data);
+    let search = swap::Search::new(data, &history);
+    for (_, s) in &history {
+        if !s.live() && search.of(s).is_some() {
+            for old in s.before() {
+                uses.add(old, &s.game, "Rückweg eines verschobenen Spiels".into())
+            }
+        }
         for (old, new) in s.needed() {
             let (before, after) = match s.open() {
                 true => ("unterbrochener Wechsel", "unterbrochener Wechsel"),

@@ -96,33 +96,19 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
     {
         o.blockers.push("Ein früherer DLL-Wechsel wurde unterbrochen. Zuerst unter „Sicherungen“ wiederherstellen oder abschließen.".into())
     }
+    let moved = s.inventory.moved.iter().filter(|m| !m.held.is_empty());
+    o.blockers.extend(moved.map(swap::Moved::block));
     let mut back = true;
     let known: Vec<_> = s.installed.iter().map(|(p, _)| p.as_path()).collect();
-    // Without a look at the file nobody can say that it is the original.
     let touched = swap::touched(s.history, s.root);
-    let (mut lost, mut updated) = (Vec::new(), Vec::new());
-    let mut unreadable = |path: &Path, e: &str| {
-        lost.push(format!(
-            "{} ist getauscht, lässt sich aber nicht lesen ({e}). Die Zugriffsrechte der Datei und ihrer Ordner prüfen.",
-            short(path)
-        ))
-    };
-    for path in touched.iter().filter(|p| !known.contains(&p.as_path())) {
-        use std::io::ErrorKind::{NotADirectory, NotFound};
-        if let Err(e) = path.symlink_metadata()
-            && !matches!(e.kind(), NotFound | NotADirectory)
-        {
-            unreadable(path, &e.to_string())
-        }
-    }
+    let lost = swap::unreadable(s.history, s.root);
+    let mut updated = Vec::new();
     for (path, item) in s.installed {
         let pin = p.dlls.get(path).filter(|sha| !sha.is_empty());
         let before = match item {
             Ok(i) => i,
             Err(e) => {
-                if touched.contains(path) {
-                    unreadable(path, e)
-                } else if pin.is_some() {
+                if !lost.contains(path) && (pin.is_some() || touched.contains(path)) {
                     o.blockers.push(format!("{} · {e}", short(path)))
                 }
                 continue;
@@ -197,7 +183,12 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
             after,
         });
     }
-    o.blockers.append(&mut lost);
+    o.blockers.extend(lost.iter().map(|p| {
+        format!(
+            "{} ist getauscht, lässt sich aber nicht lesen. Die Zugriffsrechte der Datei und ihrer Ordner prüfen.",
+            short(p)
+        )
+    }));
     o.question = (!updated.is_empty()).then(|| {
         format!(
             "{} {}\nGehört die Datei zum Update, unter „Sicherungen“ beim passenden Wechsel „Datei im Spiel behalten …“ wählen.",
@@ -304,6 +295,32 @@ fn switch(
     }
     Ok(())
 }
+/// Moves the swaps and profiles of `from` to the folder that the game is in now.
+pub fn transfer(data: &Path, root: &Path, from: &Path) -> Result<String> {
+    let guard = swap::lock(data)?;
+    let mut text = String::new();
+    // Swaps of the program folder and of the whole game can build on each other.
+    while let Some(m) = swap::moved(data, root)
+        .into_iter()
+        .find(|m| m.from == from || !text.is_empty() && m.related(from) && !m.held.is_empty())
+    {
+        swap::transferable(data, root, &m)?;
+        // The journals come last. As long as one names the old folder, the question returns.
+        let profiles = Book::move_along(data, root, &m.from, &m.to)?;
+        swap::transfer(&guard, data, &m)
+            .context("Nur ein Teil wurde übertragen. Bitte noch einmal versuchen")?;
+        if text.is_empty() {
+            text = format!(
+                "Wechsel übertragen. „Original“ und „Wiederherstellen“ gelten jetzt für diesen Ordner. {profiles}"
+            )
+        }
+    }
+    ensure!(
+        !text.is_empty(),
+        "Hier ist nichts mehr zu übertragen. „Neu prüfen“ wählen."
+    );
+    Ok(text)
+}
 /// Renames a saved profile. If it is active, it stays active under the new name.
 pub fn rename(data: &Path, root: &Path, old: &str, new: &str, known: &Profile) -> Result<Book> {
     let _guard = swap::lock(data)?;
@@ -329,7 +346,7 @@ pub fn remove(
     let history = swap::snapshots(data);
     ensure!(
         root.is_dir() || !history.iter().any(|(_, s)| s.live() && s.concerns(root)),
-        "Der Spielordner ist nicht erreichbar, getauschte Dateien lassen sich nicht zurückholen. Das Laufwerk einhängen oder den Wechsel unter „Sicherungen“ abschließen."
+        "Der Spielordner ist nicht erreichbar, getauschte Dateien lassen sich nicht zurückholen. Das Laufwerk einhängen. Wurde das Spiel verschoben, es unter „Spiele“ am neuen Ort öffnen. Ist es gelöscht, den Wechsel unter „Sicherungen“ abschließen."
     );
     let inventory = confirm::inventory(data, root);
     let installed = inspect(&inventory);

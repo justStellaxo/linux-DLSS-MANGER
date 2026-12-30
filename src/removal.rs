@@ -59,12 +59,18 @@ pub fn swapped(data: &Path) -> Result<Vec<Swapped>> {
         }
     }
     let mut games: BTreeMap<PathBuf, Swapped> = BTreeMap::new();
-    for entry in history {
+    // A game that was moved still has our files at its new place.
+    let search = swap::Search::new(data, &history);
+    let places: Vec<_> = history
+        .iter()
+        .map(|(_, s)| search.of(s).map(Path::to_owned))
+        .collect();
+    for (entry, place) in history.into_iter().zip(places) {
         let s = &entry.1;
-        if !s.live() {
+        if !s.live() && place.is_none() {
             continue;
         }
-        let game = s.game.clone();
+        let game = place.unwrap_or_else(|| s.game.clone());
         let (open, all) = (s.open(), s.files());
         let held = swap::swapped(&vec![entry], &game);
         let found = games.entry(game.clone()).or_insert_with(|| Swapped {

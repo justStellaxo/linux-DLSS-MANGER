@@ -1,6 +1,6 @@
 //! What the search of the game folder found, and questions about the folder itself.
 use super::{unusable::Unusable, *};
-use crate::{book::Book, confirm};
+use crate::{activation, book::Book, confirm, swap};
 use anyhow::Context;
 
 /// Folders that the user has added by hand.
@@ -82,6 +82,47 @@ pub(super) fn findings(ui: &mut Ui, inv: &Inventory) {
         ui.colored_label(Color32::YELLOW, note);
     }
 }
+/// Whether this is the game that the app knows from another folder.
+fn moved_question(ui: &mut Ui, m: &swap::Moved) -> Option<bool> {
+    ui.separator();
+    ui.strong("Wurde dieses Spiel verschoben?");
+    ui.label(
+        "Die App hat DLLs getauscht, als es in diesem Ordner lag. Dort fehlen die Dateien jetzt:",
+    );
+    ui.monospace(m.from.display().to_string());
+    if m.held.is_empty() {
+        ui.label("Nach der Nummer in Steam ist es dasselbe Spiel. Getauschte Dateien liegen hier keine mehr. Profile und Sicherungen lassen sich trotzdem übertragen.");
+    } else {
+        ui.colored_label(
+            Color32::YELLOW,
+            "Hier liegen noch getauschte Dateien. Bis zu deiner Antwort lassen sich DLLs nicht wechseln:",
+        );
+        for p in &m.held {
+            ui.monospace(p.strip_prefix(&m.to).unwrap_or(p).display().to_string());
+        }
+    }
+    let mut answer = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button("Ja, Wechsel und Profile übertragen")
+            .on_hover_text(
+                "Ändert keine Datei im Spiel. Danach holt die App die Originale auch hier zurück.",
+            )
+            .clicked()
+        {
+            answer = Some(true)
+        }
+        if ui
+            .button("Nein, anderes Spiel")
+            .on_hover_text("Die Dateien in diesem Ordner gelten dann als Originale.")
+            .clicked()
+        {
+            answer = Some(false)
+        }
+    });
+    ui.weak("Fehlt der alte Ordner nur, weil ein Laufwerk nicht eingehängt ist, zuerst das Laufwerk einhängen und „Neu prüfen“ wählen.");
+    answer
+}
 impl Manager {
     /// Program folders below this game that have profiles of their own and are no listed game.
     fn former(&self, root: &std::path::Path) -> Vec<PathBuf> {
@@ -112,6 +153,23 @@ impl Manager {
                     )
                 }
             });
+        }
+        let moved = self.inventory.iter().flat_map(|i| &i.moved);
+        let mut asked: Vec<&swap::Moved> = Vec::new();
+        for m in moved {
+            // One answer counts for the program folder and the folder above it.
+            if asked.iter().any(|a| a.related(&m.from)) {
+                continue;
+            }
+            asked.push(m);
+            if let Some(answer) = moved_question(ui, m) {
+                result = Some(if answer {
+                    activation::transfer(&self.root, &game.root, &m.from)
+                } else {
+                    swap::decline(&self.root, &game.root, &m.from)
+                });
+                taken = answer
+            }
         }
         for old in &self.former {
             ui.separator();

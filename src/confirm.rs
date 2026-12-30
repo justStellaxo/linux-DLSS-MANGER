@@ -2,7 +2,7 @@
 //! It only leaves out surrounding folders. Everything inside the folder is always searched.
 use crate::{
     library::{self, Inventory},
-    profile, storage,
+    profile, storage, swap,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,11 @@ pub fn revoke(data: &Path, root: &Path) -> Result<()> {
 }
 /// The search that decides about swaps and starts.
 pub fn inventory(data: &Path, root: &Path) -> Inventory {
+    let mut inv = search(data, root);
+    inv.moved = swap::moved(data, root);
+    inv
+}
+fn search(data: &Path, root: &Path) -> Inventory {
     let inv = library::inventory(root);
     if !inv.root_uncertain {
         return inv;

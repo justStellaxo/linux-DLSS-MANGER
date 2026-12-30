@@ -3,6 +3,7 @@ use crate::{
     activation::{self, Outlook, State},
     library::{Runner, RunnerKind},
     profile::support::{self, Feature, Support},
+    swap,
     system::System,
 };
 use crate::{
@@ -613,12 +614,26 @@ fn doubts(p: &Profile, s: &System, inv: &Inventory, sandboxed: bool) -> Vec<Stri
     }
     list
 }
+/// Without its profile nothing else reminds of the files that are still swapped.
+fn aside(file: &Path, root: &Path, swapped: &[PathBuf]) -> String {
+    let mut text = format!("Alte Profildatei: {}", file.display());
+    if !swapped.is_empty() {
+        let short = |p: &PathBuf| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        let files: Vec<_> = swapped.iter().map(short).collect();
+        text += &format!(
+            "\nIm Spiel liegen noch getauschte DLLs: {}. Für die Originale ein Profil ohne DLL-Auswahl aktivieren oder den Wechsel unter „Sicherungen“ wiederherstellen.",
+            files.join(", ")
+        )
+    }
+    text
+}
 enum Request {
     Activate,
     Delete,
     Open(Box<Leave>),
     Catalog,
     Backups,
+    Game,
 }
 impl Manager {
     pub(super) fn profile_page(&mut self, ui: &mut Ui) {
@@ -643,6 +658,7 @@ impl Manager {
             Some(Request::Open(to)) => self.leave(ui, *to),
             Some(Request::Catalog) => self.page = 2,
             Some(Request::Backups) => self.page = 6,
+            Some(Request::Game) => self.page = 1,
             Some(Request::Activate) => {
                 let g = self.game.as_ref().unwrap();
                 let (root, runner) = (g.root.clone(), g.runner_info.clone());
@@ -682,7 +698,10 @@ impl Manager {
                 self.message = match book::set_aside(&self.root, &g.root)
                     .and_then(|path| editor.load(&self.root, g).map(|_| path))
                 {
-                    Ok(path) => format!("Alte Profildatei: {}", path.display()),
+                    Ok(path) => {
+                        let held = swap::swapped(&swap::snapshots(&self.root), &g.root);
+                        aside(&path, &g.root, &held)
+                    }
                     Err(e) => format!("{e:#}"),
                 };
                 self.versions.set_picks(editor.draft.dlls.clone());
@@ -1128,9 +1147,14 @@ fn activation_card(
             ui.colored_label(Color32::LIGHT_RED, blocker);
         }
         if !outlook.blockers.is_empty() {
-            if ui.link("Sicherungen öffnen").clicked() {
-                *request = Some(Request::Backups)
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.link("Sicherungen öffnen").clicked() {
+                    *request = Some(Request::Backups)
+                }
+                if ui.link("Spiel ansehen").clicked() {
+                    *request = Some(Request::Game)
+                }
+            });
             return;
         }
         if current {

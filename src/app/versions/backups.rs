@@ -129,7 +129,7 @@ impl Manager {
                 Color32::YELLOW,
                 "Unterbrochener Vorgang. Der Profilstarter hält dieses Spiel an, bis er wiederhergestellt oder abgeschlossen ist.",
             );
-        } else if gone {
+        } else if gone && b.moved.is_none() {
             ui.colored_label(Color32::YELLOW, "Spielordner nicht erreichbar.");
         } else if b.updated {
             ui.colored_label(
@@ -142,6 +142,15 @@ impl Manager {
                 Color32::YELLOW,
                 "Das Entfernen wurde unterbrochen, ein Teil der Dateien ist noch da.",
             );
+        }
+        if let Some(root) = &b.moved {
+            ui.colored_label(Color32::YELLOW, swap::elsewhere(root));
+            if !self.versions.busy && ui.button("Spiel am neuen Ort öffnen").clicked() {
+                let known = self.games.iter().find(|g| g.root == *root).cloned();
+                self.select(ui, known.unwrap_or_else(|| Game::folder(root.clone())));
+                self.page = 1
+            }
+            return;
         }
         match &b.keep {
             Some(why) => ui.weak(format!("Bleibt erhalten. {why}")),
@@ -174,9 +183,14 @@ impl Manager {
                 "Spiel beendet? Dateien, die noch die gewechselte Version enthalten, werden auf den Stand vor diesem Wechsel zurückgesetzt. Inzwischen geänderte Dateien, etwa nach einem Spielupdate, bleiben unverändert und werden danach genannt.",
                 "Wiederherstellen",
             )
+        } else if ask.as_ref() == Some(&accept) && gone {
+            (
+                "Ist das Spiel wirklich gelöscht? Nur dann abschließen. Die Sicherung gilt danach als nicht mehr benötigt und lässt sich entfernen.\nWurde es verschoben, hier abbrechen und es unter „Spiele“ am neuen Ort öffnen, notfalls über „+  Ordner“. Fehlt nur ein Laufwerk, zuerst das Laufwerk einhängen.",
+                "Spiel ist gelöscht, abschließen",
+            )
         } else if ask.as_ref() == Some(&accept) {
             (
-                "Alle Spieldateien so lassen, wie sie jetzt sind, und den Vorgang abschließen? Danach startet das Spiel wieder. Die gesicherten Dateien bleiben im Datenordner. Fehlt der Spielordner nur, weil ein Laufwerk nicht eingehängt ist, zuerst das Laufwerk einhängen.",
+                "Alle Spieldateien so lassen, wie sie jetzt sind, und den Vorgang abschließen? Danach startet das Spiel wieder. Die gesicherten Dateien bleiben im Datenordner.",
                 "Stand übernehmen und abschließen",
             )
         } else if ask.as_ref() == Some(&remove) && b.keep.is_none() {

@@ -17,9 +17,11 @@ use std::{
 
 mod cleanup;
 mod damaged;
+mod moved;
 pub mod rules;
 pub use cleanup::{Backup, backups, remove};
 pub use damaged::{Damaged, damaged, damaged_for, release};
+pub use moved::{Moved, Place, Search, decline, elsewhere, moved, place, transfer, transferable};
 
 /// Backups are being written, no game file has been touched yet.
 const PREPARING: &str = "Vorbereitung";
@@ -69,6 +71,9 @@ pub struct Snapshot {
     /// Steam's numbers of the game and the builds that this swap has found.
     #[serde(default)]
     steam: Builds,
+    /// Folders with other games, although files there look like ours. See `moved`.
+    #[serde(default)]
+    other: Vec<PathBuf>,
 }
 /// See `library::Inventory::steam`.
 type Builds = BTreeMap<u32, u64>;
@@ -112,6 +117,10 @@ impl Snapshot {
         self.rows
             .iter()
             .filter(|r| self.counts() && !r.closed && !r.settled)
+    }
+    /// Checksums of all files before the swap.
+    pub fn before(&self) -> impl Iterator<Item = &str> {
+        self.rows.iter().map(|r| r.old.as_str())
     }
     /// Checksums before and after the swap, for files that still depend on it.
     pub fn needed(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -243,6 +252,15 @@ pub fn touched(history: &History, game: &Path) -> Vec<PathBuf> {
         .collect();
     paths.sort();
     paths.dedup();
+    paths
+}
+/// Swapped files that cannot be read. Nobody can say that they are the originals.
+pub fn unreadable(history: &History, game: &Path) -> Vec<PathBuf> {
+    let mut paths = touched(history, game);
+    paths.retain(|p| match p.symlink_metadata() {
+        Ok(m) => m.is_file() && fs::File::open(p).is_err(),
+        Err(e) => !matches!(e.raw_os_error(), Some(2 | 20)),
+    });
     paths
 }
 /// Files that currently hold a version put there by the manager.
@@ -667,13 +685,14 @@ pub fn restore_as(data: &Path, dir: &Path, agreed: bool) -> Result<String> {
     let _guard = lock(data)?;
     let mut s = load_settled(data, dir)?;
     ensure!(s.live(), "Diese Sicherung ist bereits abgeschlossen");
+    let history = snapshots(data);
+    Search::new(data, &history).refuse(&s)?;
     ensure!(
         s.game.is_dir(),
-        "Der Spielordner {} ist nicht erreichbar. Laufwerk einhängen. Ist das Spiel deinstalliert, „Aktuellen Stand übernehmen“ wählen.",
+        "Der Spielordner {} ist nicht erreichbar. Laufwerk einhängen. Wurde das Spiel verschoben, es unter „Spiele“ am neuen Ort öffnen. Ist es deinstalliert, „Aktuellen Stand übernehmen“ wählen.",
         s.game.display()
     );
     idle(data, &s.game)?;
-    let history = snapshots(data);
     let mut newer = history
         .iter()
         .take_while(|(d, _)| d.file_name() != dir.file_name());
@@ -717,6 +736,7 @@ pub fn accept(data: &Path, dir: &Path) -> Result<String> {
         s.open() || s.live() && gone || own,
         "Dieser Vorgang ist nicht offen"
     );
+    Search::new(data, &snapshots(data)).refuse(&s)?;
     let mut kept = Vec::new();
     for n in 0..s.rows.len() {
         if s.rows[n].closed || s.rows[n].settled {
@@ -730,6 +750,7 @@ pub fn accept(data: &Path, dir: &Path) -> Result<String> {
             Found::Unreadable(why) => why,
             Found::New if own => {
                 s.rows[n].closed = true;
+                s.rows[n].settled = true;
                 "gehört jetzt zum Spiel".into()
             }
             // Stays restorable like after a completed swap.
@@ -814,6 +835,9 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         "{}",
         inv.update.reason().unwrap_or_default()
     );
+    if let Some(m) = inv.moved.iter().find(|m| !m.held.is_empty()) {
+        bail!(m.block())
+    }
     ensure!(!changes.is_empty(), "Keine Änderungen");
     ensure!(
         !history.iter().any(|(_, s)| s.concerns(game) && s.open()),
@@ -894,10 +918,9 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         game: game.into(),
         state: PREPARING.into(),
         rows,
-        note: String::new(),
-        removed: false,
         order: history.iter().map(|(_, s)| s.order).max().unwrap_or(0) + 1,
         steam: inv.steam.clone(),
+        ..Default::default()
     };
     let prepared = (|| -> Result<()> {
         storage::save(&journal, &s)?;
@@ -943,7 +966,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
 }
 
 #[cfg(test)]
-mod hooks {
+pub(crate) mod hooks {
     use std::cell::Cell;
     thread_local! {
         pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };

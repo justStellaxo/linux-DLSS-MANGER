@@ -951,6 +951,26 @@ impl Profile {
             w.push("mangohud".into())
         }
     }
+    /// The settings without anything that belongs to this computer: the DLL selection consists of
+    /// local paths, and the lsfg-vk profile is a name from the user's own configuration.
+    pub fn shared(&self) -> Self {
+        Self {
+            dlls: BTreeMap::new(),
+            lsfg_profile: String::new(),
+            version: if self.runtime == 1 {
+                self.version.clone()
+            } else {
+                Self::default().version
+            },
+            ..self.clone()
+        }
+    }
+    /// Writes a file that `import` reads. It holds no name either, that is what the file is called.
+    pub fn export(&self, path: &Path) -> Result<()> {
+        let p = self.shared();
+        p.plan()?;
+        storage::save(path, &p)
+    }
     pub fn import(path: &Path) -> Result<Self> {
         let v: Value = storage::load(path)?;
         if v.get("schema").or(v.get("mode")).is_some() {
@@ -1052,6 +1072,34 @@ mod tests {
         ] {
             assert_eq!(serde_json::from_value::<Profile>(old).unwrap(), p);
         }
+    }
+    #[test]
+    fn export_can_be_imported_and_names_nothing_local() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("Mein Profil.json");
+        let mut p = Profile {
+            sr: 2,
+            fg: 5,
+            fps: 90,
+            lsfg_profile: "/home/privat".into(),
+            version: "/home/privat".into(),
+            logs: Level::Detail,
+            ..Default::default()
+        };
+        p.dlls.insert("/home/privat/x.dll".into(), "f00d".into());
+        p.export(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("privat") && !text.contains("f00d"), "{text}");
+        let back = Profile::import(&path).unwrap();
+        assert_eq!(back, p.shared());
+        assert_eq!((back.sr, back.fg, back.fps), (2, 5, 90));
+        let bad = Profile {
+            runtime: 1,
+            version: "/home/privat".into(),
+            ..Default::default()
+        };
+        assert!(bad.export(&t.path().join("bad.json")).is_err());
+        assert!(!t.path().join("bad.json").exists());
     }
     #[test]
     fn unknown_values_are_refused_instead_of_replaced() {

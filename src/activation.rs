@@ -241,6 +241,91 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
     o.hints.extend(missing);
     o
 }
+/// Changes the files and then the profile file, or neither of them.
+fn switch(
+    guard: &swap::Guard,
+    data: &Path,
+    root: &Path,
+    changes: &[Change],
+    record: impl FnOnce() -> Result<Book>,
+) -> Result<()> {
+    let backup = if changes.is_empty() {
+        None
+    } else {
+        Some(swap::apply(guard, data, root, changes)?)
+    };
+    if let Err(e) = record() {
+        if let Some(dir) = backup {
+            swap::undo(guard, data, &dir)
+                .with_context(|| format!("Profil nicht gespeichert ({e:#})"))?
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+/// Renames a saved profile. If it is active, it stays active under the new name.
+pub fn rename(data: &Path, root: &Path, old: &str, new: &str, known: &Profile) -> Result<Book> {
+    let _guard = swap::lock(data)?;
+    Book::rename(data, root, old, new, known)
+}
+/// Deletes a saved profile. The active one is switched off with it: the game gets its own files
+/// back, and the launcher reports from then on that no profile is active.
+pub fn remove(data: &Path, root: &Path, name: &str, known: &Profile) -> Result<String> {
+    let guard = swap::lock(data)?;
+    let book = Book::open(data, root)?;
+    book.unchanged(name, known)?;
+    if !book.is_active(name) {
+        Book::remove(data, root, name, known)?;
+        return Ok(format!("Profil „{name}“ gelöscht."));
+    }
+    let history = swap::snapshots(data);
+    let live = |path: &Path| {
+        history
+            .iter()
+            .any(|(_, s)| s.live() && s.files().lines().any(|f| s.game.join(f) == path))
+    };
+    ensure!(
+        root.is_dir() || !history.iter().any(|(_, s)| s.live() && s.concerns(root)),
+        "Der Spielordner ist nicht erreichbar, getauschte Dateien lassen sich nicht zurückholen. Das Laufwerk einhängen oder den Wechsel unter „Sicherungen“ abschließen."
+    );
+    let inventory = confirm::inventory(data, root);
+    let installed = inspect(&inventory);
+    for (path, item) in &installed {
+        if let Err(e) = item
+            && live(path)
+        {
+            anyhow::bail!(
+                "{} ist getauscht, lässt sich aber nicht lesen ({e}). Es wurde nichts geändert.",
+                path.display()
+            )
+        }
+    }
+    let o = outlook(
+        &Profile::default(),
+        &State {
+            root,
+            inventory: &inventory,
+            installed: &installed,
+            catalog: &catalog::items(data),
+            history: &history,
+            runner: &Runner::default(),
+        },
+        |_| true,
+    );
+    ensure!(o.blockers.is_empty(), "{}", o.blockers.join("\n"));
+    switch(&guard, data, root, &o.changes, || {
+        Book::remove(data, root, name, known)
+            .context("Profil nicht gelöscht, die DLLs sind unverändert")
+    })?;
+    let mut text = format!("Profil „{name}“ gelöscht. ");
+    text += &match o.changes.len() {
+        0 => "Das Spiel hatte schon seine eigenen DLLs.".into(),
+        1 => "Das Original der DLL ist zurück.".to_owned(),
+        n => format!("Die Originale von {n} DLLs sind zurück."),
+    };
+    text += "\nFür dieses Spiel ist jetzt kein Profil aktiv. Der Profilstarter startet es ohne Profil und meldet das. Ein anderes Profil aktivieren oder den Eintrag aus den Startoptionen löschen.";
+    Ok(text)
+}
 /// Saves the profile, switches the DLLs and only then marks the profile as active.
 pub fn activate(
     data: &Path,
@@ -266,18 +351,10 @@ pub fn activate(
     );
     ensure!(o.blockers.is_empty(), "{}", o.blockers.join("\n"));
     Book::save(data, root, name, profile, known)?;
-    let backup = if o.changes.is_empty() {
-        None
-    } else {
-        Some(swap::apply(&guard, data, root, &o.changes)?)
-    };
-    if let Err(e) = Book::set_active(data, root, name, profile) {
-        if let Some(dir) = backup {
-            swap::undo(&guard, data, &dir)
-                .with_context(|| format!("Profil nicht gespeichert ({e:#})"))?
-        }
-        return Err(e.context("Profil nicht aktiviert, die DLLs sind unverändert"));
-    }
+    switch(&guard, data, root, &o.changes, || {
+        Book::set_active(data, root, name, profile)
+            .context("Profil nicht aktiviert, die DLLs sind unverändert")
+    })?;
     let files = match o.changes.len() {
         0 => "Die DLLs passen bereits.".into(),
         1 => "1 DLL gewechselt und gesichert.".into(),
@@ -351,7 +428,7 @@ mod tests {
                 &self.game,
                 name,
                 p,
-                book.profiles.get(name).or(Some(p)),
+                book.profiles.get(name),
                 &Runner::default(),
             )
         }
@@ -476,6 +553,50 @@ mod tests {
         assert_eq!(version(), "2.10.0.0");
         t.activate("Plain", &Profile::default()).unwrap();
         assert_eq!(version(), "2.7.0.0");
+    }
+    #[test]
+    fn deleting_the_active_profile_brings_the_originals_back() {
+        let t = setup();
+        let (one, two) = (t.pin(&t.first), t.pin(&t.second));
+        t.activate("One", &one).unwrap();
+        Book::save(&t.data, &t.game, "Two", &two, None).unwrap();
+        // Another profile goes without touching the game.
+        remove(&t.data, &t.game, "Two", &two).unwrap();
+        assert_eq!(
+            (t.version(), t.active()),
+            ("310.1.0.0".into(), "One".into())
+        );
+        // Nothing is half done if the files cannot return.
+        let used = fs::File::open(&t.path).unwrap();
+        assert!(remove(&t.data, &t.game, "One", &one).is_err());
+        assert_eq!(
+            (t.version(), t.active()),
+            ("310.1.0.0".into(), "One".into())
+        );
+        drop(used);
+        assert!(remove(&t.data, &t.game, "One", &two).is_err());
+        // Neither if the game is out of reach.
+        let away = t.game.with_extension("weg");
+        fs::rename(&t.game, &away).unwrap();
+        let e = remove(&t.data, &t.game, "One", &one)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("nicht erreichbar"), "{e}");
+        fs::rename(&away, &t.game).unwrap();
+        rename(&t.data, &t.game, "One", "Neu", &one).unwrap();
+        assert_eq!(
+            (t.version(), t.active()),
+            ("310.1.0.0".into(), "Neu".into())
+        );
+        let text = remove(&t.data, &t.game, "Neu", &one).unwrap();
+        assert!(text.contains("Original der DLL ist zurück"), "{text}");
+        assert!(text.contains("kein Profil aktiv"), "{text}");
+        assert_eq!((t.version(), t.active()), ("3.7.0.0".into(), String::new()));
+        assert!(swap::swapped(&swap::snapshots(&t.data), &t.game).is_empty());
+        // A swap that is running in another window comes first.
+        let guard = swap::lock(&t.data).unwrap();
+        assert!(rename(&t.data, &t.game, "Standard", "X", &Profile::default()).is_err());
+        drop(guard);
     }
     #[test]
     fn missing_programs_are_named() {

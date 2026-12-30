@@ -6,6 +6,7 @@ mod profiles;
 pub mod theme;
 mod unlocks;
 mod unusable;
+mod unsaved;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::{
@@ -72,6 +73,8 @@ pub struct Manager {
     page: usize,
     smoke: bool,
     closing: bool,
+    /// What waits for an answer about unsaved input.
+    leaving: Option<unsaved::Leave>,
     /// Last start of the selected game and of any game, with the time of reading.
     starts: (Option<Report>, Option<Report>),
     starts_read: Option<Instant>,
@@ -107,6 +110,7 @@ impl Manager {
             loading: false,
             page: 0,
             closing: false,
+            leaving: None,
             starts: (None, None),
             starts_read: None,
             last_run: Default::default(),
@@ -149,7 +153,9 @@ impl Manager {
                 Event::Operation(result) => {
                     self.overview.outdated();
                     self.versions.done(&self.root);
-                    self.editor.reload(&self.root);
+                    if self.editor.reload(&self.root) {
+                        self.versions.set_picks(self.editor.draft.dlls.clone());
+                    }
                     if let Some(game) = self.game.clone() {
                         self.select(ui, game)
                     }
@@ -215,6 +221,7 @@ impl Manager {
                         }
                     });
                 }
+                self.unsaved_hint(ui);
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt((self.page, self.unlocks.scroll_id()))
@@ -227,12 +234,13 @@ impl Manager {
                             2 => self.catalog_page(ui),
                             6 => self.backups_page(ui),
                             5 => self.system_page(ui),
-                            4 => self.measurements(ui),
+                            4 => self.measure_page(ui),
                             7 => self.unlocks_page(ui),
                             _ => unreachable!(),
                         }
                     });
             });
+        self.leave_question(ui);
     }
 }
 impl eframe::App for Manager {
@@ -250,16 +258,26 @@ impl eframe::App for Manager {
     }
 }
 impl Manager {
-    /// Closing during a swap would leave an open operation behind.
+    /// Closing during a swap would leave an open operation behind, and unsaved input would be lost.
     fn guard_close(&mut self, ctx: &egui::Context) {
-        if !self.versions.writing {
-            if self.closing {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        let stay = || ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.versions.writing {
+            if asked {
+                stay();
+                self.closing = true;
+                self.message =
+                    "Dateien werden noch gewechselt. Das Fenster schließt danach.".into();
             }
-        } else if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.closing = true;
-            self.message = "Dateien werden noch gewechselt. Das Fenster schließt danach.".into();
+        } else if (asked || self.closing) && self.unsaved() {
+            if asked {
+                stay()
+            }
+            self.closing = false;
+            self.leaving = Some(unsaved::Leave::Close);
+            ctx.request_repaint();
+        } else if self.closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close)
         }
     }
     fn read_starts(&mut self) {
@@ -276,6 +294,7 @@ impl Manager {
                 .and_then(|g| launch::last(&self.root, &g.root)),
             launch::latest(&self.root),
         );
+        self.sync_profiles();
     }
 }
 fn start_report(ui: &mut Ui, r: &Report) {
@@ -364,13 +383,18 @@ impl Manager {
         self.work(ui, || Event::System(system::detect()));
     }
     fn select(&mut self, ui: &Ui, game: Game) {
+        let other = self.game.as_ref().is_none_or(|g| g.root != game.root);
+        if other && self.unsaved() {
+            self.leaving = Some(unsaved::Leave::Game(game));
+            return;
+        }
         self.inventory = None;
         self.starts_read = None;
         self.runtime.clear();
         let dir = game.root.clone();
         let data = self.root.clone();
         self.message.clear();
-        if self.game.as_ref().is_none_or(|g| g.root != dir) {
+        if other {
             self.versions.reset();
             if let Err(e) = self.measure.load(&self.runs_path(&game)) {
                 self.message = format!("{e:#}")
@@ -831,7 +855,7 @@ mod window {
         assert!(app.message.contains("ist aktiv"), "{}", app.message);
         assert_eq!(fs::read(&path).unwrap(), file(310));
         let shown = frame(&mut app, &ctx, vec![]);
-        assert!(shown.iter().any(|(t, _)| t == "Aktiv · Neu"));
+        assert!(shown.iter().any(|(t, _)| t == "Aktiv im Spiel: Neu"));
 
         let (dir, mut s) = crate::swap::snapshots(&data).remove(0);
         s.state = "Wechsel läuft".into();
@@ -851,5 +875,179 @@ mod window {
             "{}",
             app.message
         );
+    }
+    #[test]
+    fn unsaved_input_is_never_dropped_without_asking() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (data, one, two) = (base.join("data"), base.join("Eins"), base.join("Zwei"));
+        for dir in [&data, &one, &two] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let fps = |fps| Profile {
+            fps,
+            ..Default::default()
+        };
+        Book::save(&data, &one, "Alt", &fps(30), None).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(data.clone());
+        app.system = Some(System::default());
+        app.page = 3;
+        select(&mut app, &ctx, &one);
+        let asks = |app: &mut Manager| {
+            frame(app, &ctx, vec![]);
+            let list = frame(app, &ctx, vec![]);
+            list.iter()
+                .any(|(t, _)| t == "Änderungen nicht gespeichert")
+        };
+        // Looking around asks nothing.
+        for label in ["Standard", "Alt", "Qualität", "Balanced", "Alt"] {
+            click(&mut app, &ctx, label);
+            assert!(!asks(&mut app), "{label}");
+        }
+        assert_eq!(app.editor.draft.fps, 30);
+
+        app.editor.draft.fps = 45;
+        click(&mut app, &ctx, "Standard");
+        assert!(asks(&mut app));
+        click(&mut app, &ctx, "Hier bleiben");
+        assert!(!asks(&mut app));
+        assert_eq!(
+            (app.editor.name.as_str(), app.editor.draft.fps),
+            ("Alt", 45)
+        );
+        click(&mut app, &ctx, "Balanced");
+        click(&mut app, &ctx, "Verwerfen und weiter");
+        assert!(!asks(&mut app));
+        assert_eq!(app.editor.draft, Profile::preset(2));
+
+        // Other pages keep the draft and only remind.
+        click(&mut app, &ctx, "Alt");
+        app.editor.draft.fps = 50;
+        app.page = 2;
+        assert!(!asks(&mut app));
+        let list = frame(&mut app, &ctx, vec![]);
+        assert!(
+            list.iter()
+                .any(|(t, _)| t.contains("noch nicht gespeichert"))
+        );
+
+        // Another game.
+        let choose = |app: &mut Manager| {
+            ctx.run_ui(Default::default(), |ui| {
+                app.select(ui, Game::folder(two.clone()))
+            })
+            .textures_delta
+            .clear()
+        };
+        choose(&mut app);
+        assert!(asks(&mut app));
+        assert_eq!(app.game.as_ref().unwrap().root, one);
+        click(&mut app, &ctx, "Speichern und weiter");
+        settle(&mut app, &ctx);
+        assert_eq!(app.game.as_ref().unwrap().root, two);
+        assert_eq!(Book::open(&data, &one).unwrap().profiles["Alt"], fps(50));
+
+        // The window.
+        let close = |app: &mut Manager| {
+            let mut input = egui::RawInput::default();
+            let view = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            view.events.push(egui::ViewportEvent::Close);
+            let mut out = ctx.run_ui(input, |ui| app.guard_close(ui.ctx()));
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose)
+        };
+        app.page = 3;
+        assert!(!close(&mut app));
+        app.editor.draft.fps = 70;
+        assert!(close(&mut app) && asks(&mut app));
+        click(&mut app, &ctx, "Verwerfen und weiter");
+        assert!(app.closing && !close(&mut app));
+    }
+    #[test]
+    fn renames_and_deletes_the_active_profile_by_mouse() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (data, root) = (base.join("data"), base.join("game"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("nvngx_dlss.dll");
+        let file = |v| dll("nvngx_dlss.dll", [v, 1, 0, 0], b"");
+        fs::write(&path, file(3)).unwrap();
+        let item = catalog::put(&data, 0, &file(310), "Test").unwrap();
+        let mut p = Profile::default();
+        p.dlls.insert(path.clone(), item.sha);
+        let runner = library::Runner::default();
+        crate::activation::activate(&data, &root, "Alt", &p, None, &runner).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(data.clone());
+        app.system = Some(System::default());
+        app.page = 3;
+        select(&mut app, &ctx, &root);
+        let mut other = Manager::new(data.clone());
+        other.system = Some(System::default());
+        other.page = 3;
+        select(&mut other, &ctx, &root);
+
+        click(&mut app, &ctx, "Umbenennen");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        app.editor.new_name("Frisch");
+        click(&mut app, &ctx, "Name übernehmen");
+        assert!(
+            app.message.contains("heißt jetzt „Frisch“"),
+            "{}",
+            app.message
+        );
+        assert!(Book::open(&data, &root).unwrap().is_active("Frisch"));
+        // The other window notices, but keeps input of its own.
+        other.editor.draft.fps = 44;
+        other.starts_read = None;
+        let list = frame(&mut other, &ctx, vec![]);
+        assert!(
+            list.iter().any(|(t, _)| t == "Aktiv im Spiel: Frisch"),
+            "{list:?}"
+        );
+        assert!(
+            list.iter()
+                .any(|(t, _)| t.contains("in einem anderen Fenster"))
+        );
+        assert_eq!(other.editor.draft.fps, 44);
+        click(&mut other, &ctx, "Speichern");
+        assert!(
+            other.message.contains("gelöscht oder umbenannt"),
+            "{}",
+            other.message
+        );
+        assert!(
+            !Book::open(&data, &root)
+                .unwrap()
+                .profiles
+                .contains_key("Alt")
+        );
+
+        click(&mut app, &ctx, "Löschen");
+        let list = frame(&mut app, &ctx, vec![]);
+        assert!(
+            list.iter()
+                .any(|(t, _)| t.contains("Original 3.1.0.0") || t.contains("→ Original")),
+            "{list:?}"
+        );
+        click(&mut app, &ctx, "Endgültig löschen");
+        settle(&mut app, &ctx);
+        assert!(app.message.contains("kein Profil aktiv"), "{}", app.message);
+        assert_eq!(fs::read(&path).unwrap(), file(3));
+        assert_eq!(app.editor.name, "Standard");
+        assert!(app.versions.pinned().is_empty() && !app.unsaved());
+        let book = Book::open(&data, &root).unwrap();
+        assert!(book.active.is_none() && !book.profiles.contains_key("Frisch"));
+        // Without own input the other window follows.
+        other.editor.draft.fps = 0;
+        click(&mut other, &ctx, "Standard");
+        assert!(other.leaving.is_none());
     }
 }

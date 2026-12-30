@@ -1,4 +1,4 @@
-use super::*;
+use super::{unsaved::Leave, *};
 use crate::{
     activation::{self, Outlook, State},
     library::{Runner, RunnerKind},
@@ -25,40 +25,158 @@ pub(super) struct Editor {
     /// What the confirmation was given for.
     confirmed: Vec<String>,
     broken: Option<String>,
+    /// The saved profile that the draft came from, as this window read it.
+    origin: Option<(String, Profile)>,
+    /// What another window made of a name, once the user was told. `None` stands for deleted.
+    seen: Option<(String, Option<Profile>)>,
+    ask: Option<Ask>,
+    /// Name and settings that can be left without losing any input.
+    clean: (String, Profile),
+}
+/// A question about the profile in the editor.
+enum Ask {
+    Rename(String),
+    Delete,
 }
 impl Editor {
-    pub fn load(&mut self, root: &std::path::Path, game: &Game) -> anyhow::Result<()> {
+    pub fn load(&mut self, root: &Path, game: &Game) -> anyhow::Result<()> {
         *self = Self::default();
-        let book = match Book::open(root, &game.root) {
-            Ok(b) => b,
+        match Book::open(root, &game.root) {
+            Ok(b) => self.book = b,
             Err(e) => {
                 self.broken = Some(format!("{e:#}"));
                 return Err(e);
             }
         };
-        let first = book.profiles.first_key_value();
-        if let Some((name, p)) = book.profiles.get_key_value(&book.selected).or(first) {
-            self.name = name.clone();
-            self.draft = p.clone();
-        }
-        self.book = book;
+        self.open_first();
         Ok(())
     }
-    /// Reads the file again without touching the draft.
-    pub fn reload(&mut self, root: &std::path::Path) {
+    /// The active profile, otherwise any.
+    fn open_first(&mut self) {
+        let list = &self.book.profiles;
+        let first = list.contains_key(&self.book.selected);
+        let name = if first {
+            Some(self.book.selected.clone())
+        } else {
+            list.keys().next().cloned()
+        };
+        match name {
+            Some(name) => self.open(&name),
+            None => self.start("Standard".into(), Profile::default()),
+        }
+    }
+    pub fn open(&mut self, name: &str) {
+        if let Some(p) = self.book.profiles.get(name).cloned() {
+            self.start(name.into(), p.clone());
+            self.origin = Some((name.into(), p));
+        }
+    }
+    /// Settings that are not saved under this name.
+    pub fn start(&mut self, name: String, mut draft: Profile) {
+        draft.dlls.retain(|_, sha| !sha.is_empty());
+        self.clean = (name.clone(), draft.clone());
+        self.name = name;
+        self.draft = draft;
+        self.origin = None;
+        self.seen = None;
+        self.ask = None;
+    }
+    pub fn start_unsaved(&mut self, name: String, draft: Profile) {
+        self.start(name, draft);
+        self.clean = Default::default()
+    }
+    pub fn differs(&self, draft: &Profile) -> bool {
+        self.broken.is_none() && (self.name.trim() != self.clean.0.trim() || *draft != self.clean.1)
+    }
+    /// The user has decided about the input so far.
+    pub fn keep(&mut self, dlls: std::collections::BTreeMap<PathBuf, String>) {
+        self.draft.dlls = dlls;
+        self.clean = (self.name.clone(), self.draft.clone())
+    }
+    /// Shows what another window made of the profile. Returns whether anything changed.
+    pub fn follow(&mut self) -> bool {
+        let Some((name, p)) = &self.origin else {
+            return false;
+        };
+        match self.book.profiles.get(name) {
+            Some(now) if now == p => return false,
+            Some(_) => self.open(&name.clone()),
+            None => self.open_first(),
+        }
+        true
+    }
+    /// Reads the file again without touching the draft. Returns whether the profile in the editor
+    /// is gone and another one took its place.
+    pub fn reload(&mut self, root: &Path) -> bool {
         if self.broken.is_none()
             && let Ok(book) = Book::open(root, &self.book.root)
         {
             self.book = book
         }
-    }
-    fn save(&mut self, data: &std::path::Path) -> anyhow::Result<()> {
         let name = self.name.trim();
-        let known = self.book.profiles.get(name);
-        match Book::save(data, &self.book.root, name, &self.draft, known) {
+        if self.book.profiles.get(name) == Some(&self.draft) {
+            self.origin = Some((name.into(), self.draft.clone()));
+            self.clean = (name.into(), self.draft.clone());
+            self.seen = None;
+        }
+        // Deleted here a moment ago, not in another window.
+        let deleted = matches!(self.ask, Some(Ask::Delete))
+            && self
+                .origin
+                .as_ref()
+                .is_some_and(|(name, _)| !self.book.profiles.contains_key(name));
+        if deleted {
+            self.open_first()
+        }
+        deleted
+    }
+    /// The version of this name that may be replaced.
+    fn known(&self, name: &str) -> Option<&Profile> {
+        match (&self.seen, &self.origin) {
+            (Some((n, p)), _) if n == name => p.as_ref(),
+            (_, Some((n, p))) if n == name => Some(p),
+            _ => None,
+        }
+    }
+    /// Says once what would be lost by storing the draft. The second attempt goes through.
+    fn conflict(&mut self, data: &Path) -> Option<String> {
+        self.ask = None;
+        self.reload(data);
+        let name = self.name.trim().to_owned();
+        let current = self.book.profiles.get(&name);
+        let why = book::conflict(&name, current, self.known(&name), &self.draft)?;
+        self.seen = Some((name, current.cloned()));
+        Some(why)
+    }
+    #[cfg(test)]
+    pub fn new_name(&mut self, name: &str) {
+        self.ask = Some(Ask::Rename(name.into()))
+    }
+    pub fn save(&mut self, data: &Path) -> anyhow::Result<()> {
+        if let Some(why) = self.conflict(data) {
+            anyhow::bail!(why)
+        }
+        self.name = self.name.trim().to_owned();
+        let known = self.known(&self.name);
+        self.book = Book::save(data, &self.book.root, &self.name, &self.draft, known)?;
+        self.origin = Some((self.name.clone(), self.draft.clone()));
+        self.clean = (self.name.clone(), self.draft.clone());
+        self.seen = None;
+        Ok(())
+    }
+    fn rename(&mut self, data: &Path, new: &str) -> anyhow::Result<()> {
+        let Some((old, known)) = self.origin.clone() else {
+            return Ok(());
+        };
+        let renamed = activation::rename(data, &self.book.root, &old, new, &known);
+        match renamed {
             Ok(book) => {
-                self.name = name.to_owned();
                 self.book = book;
+                self.name = new.trim().to_owned();
+                self.clean.0 = self.name.clone();
+                self.origin = Some((self.name.clone(), known));
+                self.seen = None;
+                self.ask = None;
                 Ok(())
             }
             Err(e) => {
@@ -67,6 +185,36 @@ impl Editor {
             }
         }
     }
+}
+/// Asks for a place and writes the settings there. `None` if the user changed their mind.
+fn export(name: &str, p: &Profile) -> Option<anyhow::Result<String>> {
+    let plain = |c: char| {
+        if "/\\:*?\"<>|".contains(c) || c.is_control() {
+            '_'
+        } else {
+            c
+        }
+    };
+    let file: String = name.trim().chars().map(plain).collect();
+    let mut path = rfd::FileDialog::new()
+        .add_filter("Profil", &["json"])
+        .set_file_name(format!("{}.json", file.trim_start_matches('.')))
+        .save_file()?;
+    if path.extension().is_none() {
+        path.set_extension("json");
+        // The dialog has asked about another name.
+        if path.exists() {
+            return Some(Err(anyhow::anyhow!("{} gibt es schon.", path.display())));
+        }
+    }
+    let mut text = format!("Exportiert nach {}", path.display());
+    if p.pins().next().is_some() {
+        text += "\nDie DLL-Auswahl ist nicht enthalten, sie gehört zu diesem Computer.";
+    }
+    if !p.lsfg_profile.is_empty() {
+        text += "\nDer Name des lsfg-vk-Profils ist nicht enthalten, er gehört zu diesem Computer.";
+    }
+    Some(p.export(&path).map(|()| text))
 }
 fn choice(ui: &mut Ui, title: &str, idx: &mut usize, options: &[&str]) {
     ui.horizontal_wrapped(|ui| {
@@ -446,6 +594,8 @@ fn doubts(p: &Profile, s: &System, inv: &Inventory) -> Vec<String> {
 }
 enum Request {
     Activate,
+    Delete,
+    Open(Box<Leave>),
     Catalog,
     Backups,
 }
@@ -468,18 +618,31 @@ impl Manager {
             .add_enabled_ui(!self.versions.busy, |ui| self.profile_editor(ui))
             .inner;
         match request {
+            Some(Request::Open(to)) => self.leave(ui, *to),
             Some(Request::Catalog) => self.page = 2,
             Some(Request::Backups) => self.page = 6,
             Some(Request::Activate) => {
                 let g = self.game.as_ref().unwrap();
                 let (root, runner) = (g.root.clone(), g.runner_info.clone());
                 let e = &mut self.editor;
+                if let Some(why) = e.conflict(&self.root) {
+                    self.message = why;
+                    return;
+                }
                 e.name = e.name.trim().to_owned();
                 let (name, draft) = (e.name.clone(), e.draft.clone());
-                let known = e.book.profiles.get(&name).cloned();
+                let known = e.known(&name).cloned();
                 self.write_task(ui, move |data| {
                     activation::activate(data, &root, &name, &draft, known.as_ref(), &runner)
                 })
+            }
+            Some(Request::Delete) => {
+                let root = self.editor.book.root.clone();
+                if let Some((name, known)) = self.editor.origin.clone() {
+                    self.write_task(ui, move |data| {
+                        activation::remove(data, &root, &name, &known)
+                    })
+                }
             }
             None => {}
         }
@@ -504,43 +667,35 @@ impl Manager {
         if !editor.book.notice.is_empty() {
             ui.colored_label(Color32::YELLOW, &editor.book.notice);
         }
-        let active = &editor.book.selected;
-        if editor.book.active.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(GREEN, format!("Aktiv · {active}"));
-                if *active == editor.name && editor.book.active.as_ref() != Some(&editor.draft) {
-                    ui.colored_label(Color32::YELLOW, "Änderungen noch nicht aktiviert");
-                }
-            });
-        } else if editor.book.active_damaged.is_some() {
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                format!("Das aktive Profil „{active}“ ist nicht lesbar. Ein anderes aktivieren."),
-            );
-        } else {
-            ui.weak("Noch kein Profil aktiv");
-        }
-        let mut reset = false;
+        editor.draft.dlls = self.versions.pinned();
+        card(ui, |ui| active_state(ui, editor));
+        let mut request = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Bearbeiten");
-            for (name, p) in &editor.book.profiles {
-                if ui.selectable_label(editor.name == *name, name).clicked() {
-                    editor.name = name.clone();
-                    editor.draft = p.clone();
-                    reset = true;
+            ui.label("Profil bearbeiten");
+            for name in editor.book.profiles.keys() {
+                let shown = editor.origin.as_ref().is_some_and(|(n, _)| n == name);
+                let label = if editor.book.is_active(name) {
+                    format!("{name}  ·  aktiv")
+                } else {
+                    name.clone()
+                };
+                if ui.selectable_label(shown, label).clicked() {
+                    request = Some(Request::Open(Leave::Profile(name.clone()).into()))
                 }
             }
-            if ui.button("JSON importieren").clicked()
+            if ui
+                .button("Importieren …")
+                .on_hover_text("Liest eine exportierte Profildatei")
+                .clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("Profil", &["json"])
                     .pick_file()
             {
                 match Profile::import(&path) {
                     Ok(p) => {
-                        editor.draft = p;
-                        editor.name = "Import".into();
-                        reset = true;
-                        self.message = "Optionen importiert. Eigene Befehle und Dateipfade bleiben ausgeschlossen.".into()
+                        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                        request = Some(Request::Open(Leave::Draft(name.into_owned(), p).into()));
+                        self.message = "Einstellungen importiert, aber noch nicht gespeichert. Eigene Befehle und Dateipfade werden nie übernommen.".into()
                     }
                     Err(e) => self.message = format!("{e:#}"),
                 }
@@ -576,19 +731,13 @@ impl Manager {
                     .on_hover_text(profile::PRESET_HINTS[i])
                     .clicked()
                 {
-                    editor.draft = Profile::preset(i);
-                    editor.name = name.to_string();
-                    reset = true;
+                    request = Some(Request::Open(Leave::Preset(i).into()))
                 }
             }
         });
-        if reset {
-            self.versions.set_picks(editor.draft.dlls.clone());
-        }
-        editor.draft.dlls = self.versions.pinned();
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
-            ui.text_edit_singleline(&mut editor.name);
+            ui.add(egui::TextEdit::singleline(&mut editor.name).desired_width(240.));
             if ui
                 .button("Speichern")
                 .on_hover_text(
@@ -617,7 +766,7 @@ impl Manager {
                 }
             }
         });
-        let mut request = None;
+        self.message = manage(ui, editor, &self.root).unwrap_or(std::mem::take(&mut self.message));
         let pins = editor.draft.pins().count();
         if ui
             .link(match pins {
@@ -628,7 +777,6 @@ impl Manager {
         {
             request = Some(Request::Catalog)
         }
-        let p = &editor.draft;
         let Some(inv) = &self.inventory else {
             ui.spinner();
             return request;
@@ -638,23 +786,25 @@ impl Manager {
                 .as_ref()
                 .is_none_or(|s| s.tools.iter().any(|t| t == tool))
         };
-        let outlook = activation::outlook(
-            p,
-            &State {
-                root: &g.root,
-                inventory: inv,
-                installed: &self.versions.installed,
-                catalog: &self.versions.all,
-                history: &self.versions.history,
-                runner: &g.runner_info,
-            },
-            has,
-        );
+        let state = State {
+            root: &g.root,
+            inventory: inv,
+            installed: &self.versions.installed,
+            catalog: &self.versions.all,
+            history: &self.versions.history,
+            runner: &g.runner_info,
+        };
+        let outlook = activation::outlook(&editor.draft, &state, has);
+        if matches!(editor.ask, Some(Ask::Delete)) {
+            let back = activation::outlook(&Profile::default(), &state, |_| true);
+            delete_card(ui, editor, &back, &mut request);
+        }
         let doubts = self
             .system
             .as_ref()
-            .map(|s| doubts(p, s, inv))
+            .map(|s| doubts(&editor.draft, s, inv))
             .unwrap_or_default();
+        let p = &editor.draft;
         let current = editor.book.active.as_ref() == Some(p)
             && editor.book.selected == editor.name
             && outlook.changes.is_empty();
@@ -673,6 +823,7 @@ impl Manager {
                 start_report(ui, r);
             });
         }
+        card(ui, terms);
         options(ui, &mut editor.draft, &g.runner_info);
         // The line must start on this system, so it leaves out what the launcher would leave out.
         let mut shown = editor.draft.clone();
@@ -689,6 +840,199 @@ impl Manager {
             });
         }
         request
+    }
+}
+/// Which profile counts in the game, and how the one in the editor relates to it.
+fn active_state(ui: &mut Ui, editor: &Editor) {
+    let book = &editor.book;
+    let name = &book.selected;
+    if let Some(d) = &book.active_damaged {
+        ui.colored_label(
+            Color32::LIGHT_RED,
+            format!("Das aktive Profil „{name}“ ist nicht lesbar. Ein anderes aktivieren."),
+        );
+        ui.weak(&d.reason);
+        return;
+    }
+    let Some(active) = &book.active else {
+        ui.strong("Kein Profil aktiv");
+        ui.label("Mit dem Profilstarter startet das Spiel ohne Profil und meldet das. Ein Profil wirkt erst nach „Aktivieren“.");
+        return;
+    };
+    ui.label(
+        egui::RichText::new(format!("Aktiv im Spiel: {name}"))
+            .color(GREEN)
+            .strong()
+            .size(18.),
+    );
+    let shown = editor.name.trim();
+    if shown != name {
+        ui.label(format!(
+            "Unten bearbeitest du „{shown}“. Bis zum Aktivieren gilt im Spiel weiter „{name}“."
+        ));
+    } else if *active != editor.draft {
+        ui.colored_label(
+            Color32::YELLOW,
+            "Unten stehen Änderungen, die noch nicht aktiviert sind. Im Spiel gilt der Stand vom letzten Aktivieren.",
+        );
+    } else {
+        ui.label("Unten siehst du genau die Einstellungen, die im Spiel gelten.");
+    }
+    if editor.differs(&editor.draft) {
+        ui.colored_label(Color32::YELLOW, "Nicht gespeicherte Eingaben");
+    }
+    if let Some((name, p)) = &editor.origin
+        && book.profiles.get(name) != Some(p)
+    {
+        ui.colored_label(
+            Color32::YELLOW,
+            format!("„{name}“ wurde inzwischen in einem anderen Fenster geändert, umbenannt oder gelöscht."),
+        );
+    }
+}
+const TERMS: [(&str, &str); 10] = [
+    (
+        "Profil",
+        "Ein Satz Einstellungen für ein Spiel. Erst „Aktivieren“ macht ihn wirksam.",
+    ),
+    (
+        "Profilstarter",
+        "Ein kurzer Befehl in den Startoptionen von Steam. Er startet das Spiel mit dem aktiven Profil.",
+    ),
+    (
+        "DLL",
+        "Programmdatei, die ein Spiel mitlädt. DLSS steckt in solchen Dateien, deshalb lässt sich die Version tauschen.",
+    ),
+    (
+        "Super Resolution (SR)",
+        "Rechnet das Bild in kleinerer Auflösung und vergrößert es. Bringt mehr FPS.",
+    ),
+    (
+        "Ray Reconstruction (RR)",
+        "Entfernt das Rauschen von Raytracing, also von berechnetem Licht und Spiegelungen.",
+    ),
+    (
+        "Frame Generation (FG)",
+        "Fügt berechnete Zwischenbilder ein. Das Bild läuft flüssiger, die Steuerung reagiert dadurch nicht schneller.",
+    ),
+    (
+        "Modell",
+        "Das neuronale Netz hinter DLSS, benannt mit Buchstaben. Andere Modelle sehen anders aus und kosten anders viel Leistung.",
+    ),
+    (
+        "Proton",
+        "Lässt Windows-Spiele unter Linux laufen. Der Prefix ist der Ordner mit dem nachgebildeten Windows eines Spiels.",
+    ),
+    (
+        "Layer",
+        "Zusatzmodul für die Grafikschnittstelle Vulkan, zum Beispiel für HDR oder Zwischenbilder.",
+    ),
+    (
+        "Reflex",
+        "Technik von NVIDIA, die die Verzögerung zwischen Eingabe und Bild verringert.",
+    ),
+];
+fn terms(ui: &mut Ui) {
+    ui.collapsing("Begriffe kurz erklärt", |ui| {
+        for (term, text) in TERMS {
+            ui.strong(term);
+            ui.label(text);
+        }
+    });
+}
+/// Buttons for the saved profile in the editor. Returns a message for the user.
+fn manage(ui: &mut Ui, editor: &mut Editor, data: &Path) -> Option<String> {
+    let mut message = None;
+    let saved = editor.origin.as_ref().map(|(name, _)| name.clone());
+    ui.horizontal_wrapped(|ui| {
+        let mut button = |label: &str, hint: &str| {
+            ui.add_enabled(saved.is_some(), egui::Button::new(label))
+                .on_hover_text(hint)
+                .on_disabled_hover_text("Zuerst speichern")
+                .clicked()
+        };
+        if button(
+            "Umbenennen …",
+            "Ändert nur den Namen, auch beim aktiven Profil",
+        ) {
+            editor.ask = saved.clone().map(Ask::Rename)
+        }
+        if button("Löschen …", "Fragt vorher nach") {
+            editor.ask = Some(Ask::Delete)
+        }
+        if ui
+            .button("Exportieren …")
+            .on_hover_text("Speichert die Einstellungen als Datei, ohne DLL-Auswahl und Pfade")
+            .clicked()
+        {
+            message =
+                export(&editor.name, &editor.draft).map(|r| r.unwrap_or_else(|e| format!("{e:#}")))
+        }
+    });
+    if let (Some(Ask::Rename(new)), Some(old)) = (&mut editor.ask, &saved) {
+        let (mut done, mut cancel) = (None, false);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Neuer Name für „{old}“"));
+            let field = ui.add(egui::TextEdit::singleline(new).desired_width(240.));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Name übernehmen").clicked() || enter {
+                done = Some(new.clone())
+            }
+            cancel = ui.button("Abbrechen").clicked();
+        });
+        if let Some(new) = done {
+            message = Some(match editor.rename(data, &new) {
+                Ok(()) => format!("„{old}“ heißt jetzt „{}“.", new.trim()),
+                Err(e) => format!("{e:#}"),
+            })
+        } else if cancel {
+            editor.ask = None
+        }
+    }
+    message
+}
+/// Asks before a profile goes. `back` is what it takes to give the game its own files again.
+fn delete_card(ui: &mut Ui, editor: &mut Editor, back: &Outlook, request: &mut Option<Request>) {
+    let Some((name, _)) = &editor.origin else {
+        editor.ask = None;
+        return;
+    };
+    let active = editor.book.is_active(name);
+    let mut cancel = false;
+    card(ui, |ui| {
+        ui.strong(format!("Profil „{name}“ löschen?"));
+        if active {
+            ui.label("Dieses Profil ist aktiv. Es wird beim Löschen auch abgeschaltet.");
+            if back.steps.is_empty() {
+                ui.label("Die DLLs im Spiel sind schon die Originale.");
+            } else {
+                ui.label("Vorher kommen die Originale zurück, dazu muss das Spiel beendet sein:");
+                for step in &back.steps {
+                    ui.monospace(step);
+                }
+            }
+            ui.label("Danach startet der Profilstarter das Spiel ohne Profil und meldet das jedes Mal, bis du ein anderes Profil aktivierst oder den Eintrag aus den Startoptionen löschst.");
+        } else {
+            ui.label("Das Spiel und das aktive Profil bleiben, wie sie sind.");
+        }
+        let blocked = active && !back.blockers.is_empty();
+        if blocked {
+            for blocker in &back.blockers {
+                ui.colored_label(Color32::LIGHT_RED, blocker);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!blocked, egui::Button::new("Endgültig löschen"))
+                .clicked()
+            {
+                *request = Some(Request::Delete)
+            }
+            cancel = ui.button("Abbrechen").clicked();
+        });
+    });
+    if cancel {
+        editor.ask = None
     }
 }
 fn activation_card(

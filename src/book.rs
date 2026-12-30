@@ -60,6 +60,38 @@ fn parse(raw: Value) -> Result<Profile, Damaged> {
         .and_then(|p| p.validate().map(|_| p).map_err(|e| e.to_string()))
         .map_err(|reason| Damaged { raw, reason })
 }
+/// Longest name that still fits into a row of the window.
+const NAME: usize = 60;
+fn check_name(name: &str) -> Result<()> {
+    ensure!(!name.trim().is_empty(), "Profilname fehlt");
+    ensure!(
+        name.chars().count() <= NAME && !name.chars().any(char::is_control),
+        "Der Profilname darf höchstens {NAME} Zeichen und keine Steuerzeichen haben"
+    );
+    Ok(())
+}
+/// Why `new` must not be stored under this name yet. `known` is the version this window loaded.
+pub fn conflict(
+    name: &str,
+    current: Option<&Profile>,
+    known: Option<&Profile>,
+    new: &Profile,
+) -> Option<String> {
+    let text = match (current, known) {
+        (None, None) => return None,
+        (Some(c), _) if Some(c) == known || c == new => return None,
+        (Some(_), None) => {
+            format!("Es gibt schon ein Profil „{name}“. Zum Überschreiben noch einmal bestätigen.")
+        }
+        (Some(_), Some(_)) => format!(
+            "„{name}“ wurde in einem anderen Fenster geändert. Zum Überschreiben noch einmal bestätigen."
+        ),
+        (None, Some(_)) => format!(
+            "„{name}“ wurde in einem anderen Fenster gelöscht oder umbenannt. Zum erneuten Anlegen noch einmal bestätigen."
+        ),
+    };
+    Some(text)
+}
 fn schema(v: &Value) -> Result<u64> {
     match v.get("schema") {
         None => Ok(1),
@@ -192,17 +224,60 @@ impl Book {
         profile: &Profile,
         known: Option<&Profile>,
     ) -> Result<Self> {
-        ensure!(!name.trim().is_empty(), "Profilname fehlt");
+        check_name(name)?;
         profile.plan()?;
         Self::update(data, root, |b| {
-            if let Some(current) = b.profiles.get(name) {
-                ensure!(
-                    Some(current) == known || current == profile,
-                    "„{name}“ wurde in einem anderen Fenster geändert. Zum Überschreiben noch einmal speichern."
-                );
+            if let Some(why) = conflict(name, b.profiles.get(name), known, profile) {
+                bail!(why)
             }
             b.damaged.remove(name);
             b.profiles.insert(name.into(), profile.clone());
+            Ok(())
+        })
+    }
+    /// Whether the launcher uses what was activated under this name.
+    pub fn is_active(&self, name: &str) -> bool {
+        self.selected == name && (self.active.is_some() || self.active_damaged.is_some())
+    }
+    /// Refuses to touch a profile that is no longer the one shown in this window.
+    pub fn unchanged(&self, name: &str, known: &Profile) -> Result<()> {
+        ensure!(
+            self.profiles.get(name) == Some(known),
+            "„{name}“ wurde in einem anderen Fenster geändert, umbenannt oder gelöscht. Bitte noch einmal ansehen."
+        );
+        Ok(())
+    }
+    /// The activated settings stay as they are, only their name follows.
+    /// The caller holds `swap::lock`, so no other window is activating the profile meanwhile.
+    pub fn rename(data: &Path, root: &Path, old: &str, new: &str, known: &Profile) -> Result<Self> {
+        let new = new.trim();
+        check_name(new)?;
+        Self::update(data, root, |b| {
+            b.unchanged(old, known)?;
+            ensure!(
+                new == old || !b.profiles.contains_key(new) && !b.damaged.contains_key(new),
+                "Es gibt schon ein Profil „{new}“. Bitte einen anderen Namen wählen."
+            );
+            if let Some(p) = b.profiles.remove(old) {
+                b.profiles.insert(new.into(), p);
+            }
+            if b.selected == old {
+                b.selected = new.into()
+            }
+            Ok(())
+        })
+    }
+    /// Without a profile of this name nothing is active under it any more. The caller holds
+    /// `swap::lock` and has brought back the original files, see `activation::remove`.
+    pub fn remove(data: &Path, root: &Path, name: &str, known: &Profile) -> Result<Self> {
+        Self::update(data, root, |b| {
+            b.unchanged(name, known)?;
+            b.profiles.remove(name);
+            if b.selected == name {
+                b.selected.clear();
+                b.active = None;
+                b.active_damaged = None;
+            }
             Ok(())
         })
     }
@@ -420,6 +495,46 @@ mod tests {
             fps(30)
         );
         assert!(b.selected.is_empty() && b.active.is_none());
+        // Deleted in one window, still open in the other one.
+        Book::remove(t.path(), &root, "One", &fps(30)).unwrap();
+        let save = |known: Option<&Profile>| Book::save(t.path(), &root, "One", &fps(30), known);
+        let e = save(Some(&fps(30))).err().unwrap().to_string();
+        assert!(e.contains("gelöscht"), "{e}");
+        save(None).unwrap();
+        for changed in [
+            Book::remove(t.path(), &root, "One", &fps(31)),
+            Book::rename(t.path(), &root, "One", "Three", &fps(31)),
+        ] {
+            assert!(changed.is_err());
+        }
+    }
+    #[test]
+    fn renaming_takes_the_active_state_along() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("game");
+        let (p, edited) = (
+            Profile::default(),
+            Profile {
+                fps: 60,
+                ..Default::default()
+            },
+        );
+        Book::save(t.path(), &root, "A", &p, None).unwrap();
+        Book::set_active(t.path(), &root, "A", &p).unwrap();
+        Book::save(t.path(), &root, "A", &edited, Some(&p)).unwrap();
+        for bad in ["", " ", "Standard", "x\ny", &"x".repeat(NAME + 1)] {
+            assert!(Book::rename(t.path(), &root, "A", bad, &edited).is_err());
+        }
+        Book::rename(t.path(), &root, "A", " B ", &edited).unwrap();
+        let b = Book::open(t.path(), &root).unwrap();
+        assert!(b.is_active("B") && !b.profiles.contains_key("A"));
+        // Saved changes were not activated and renaming does not do that either.
+        assert_eq!((b.active.as_ref(), &b.profiles["B"]), (Some(&p), &edited));
+        Book::rename(t.path(), &root, "Standard", "C", &p).unwrap();
+        assert!(Book::open(t.path(), &root).unwrap().is_active("B"));
+        Book::remove(t.path(), &root, "C", &p).unwrap();
+        let b = Book::remove(t.path(), &root, "B", &edited).unwrap();
+        assert!(b.profiles.is_empty() && b.active.is_none() && b.selected.is_empty());
     }
     #[test]
     fn takeover_keeps_everything() {

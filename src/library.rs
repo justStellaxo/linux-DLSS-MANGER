@@ -13,9 +13,7 @@ mod runner;
 mod scan;
 mod steam;
 mod vdf;
-pub use runner::Runner;
-#[allow(unused_imports)]
-pub use runner::RunnerKind;
+pub use runner::{Runner, RunnerKind, from_command};
 pub use scan::{Finding, Inventory, SHOWN, inventory, inventory_confirmed};
 pub use steam::SteamUpdate;
 

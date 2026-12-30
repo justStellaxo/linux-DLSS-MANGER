@@ -3,7 +3,7 @@ use crate::{
     book::Book,
     catalog::{self, Item, LABELS},
     confirm,
-    library::{Finding, Inventory},
+    library::{Finding, Inventory, Runner},
     profile::Profile,
     swap::{self, Change, History},
 };
@@ -53,6 +53,7 @@ pub struct State<'a> {
     pub installed: &'a Installed,
     pub catalog: &'a [Item],
     pub history: &'a History,
+    pub runner: &'a Runner,
 }
 pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
     let mut o = Outlook::default();
@@ -62,8 +63,16 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
             .display()
             .to_string()
     };
-    if let Err(e) = p.plan() {
-        o.blockers.push(e.to_string())
+    // Missing programs come first, without Gamescope some options need other variables.
+    let mut started = p.clone();
+    let missing = drop_missing(&mut started, has);
+    match started.plan_for(s.runner) {
+        Ok(plan) => {
+            let doubt = plan.doubt(s.runner);
+            o.hints.extend(plan.notes);
+            o.hints.extend(doubt)
+        }
+        Err(e) => o.blockers.push(e.to_string()),
     }
     if s.history
         .iter()
@@ -169,7 +178,7 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
         }
     }
     o.hints.extend(inv.notes.iter().cloned());
-    o.hints.extend(drop_missing(&mut p.clone(), has));
+    o.hints.extend(missing);
     o
 }
 /// Saves the profile, switches the DLLs and only then marks the profile as active.
@@ -179,6 +188,7 @@ pub fn activate(
     name: &str,
     profile: &Profile,
     known: Option<&Profile>,
+    runner: &Runner,
 ) -> Result<String> {
     let guard = swap::lock(data)?;
     let inventory = confirm::inventory(data, root);
@@ -190,6 +200,7 @@ pub fn activate(
             installed: &inspect(&inventory),
             catalog: &catalog::items(data),
             history: &swap::snapshots(data),
+            runner,
         },
         crate::system::installed,
     );
@@ -281,6 +292,7 @@ mod tests {
                 name,
                 p,
                 book.profiles.get(name).or(Some(p)),
+                &Runner::default(),
             )
         }
         fn active(&self) -> String {

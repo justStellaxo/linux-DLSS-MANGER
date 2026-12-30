@@ -1,13 +1,18 @@
 use super::*;
 use crate::{
     activation::{self, Outlook, State},
+    library::{Runner, RunnerKind},
+    profile::support::{self, Feature, Support},
     system::System,
 };
 use crate::{
     book::{self, Book},
     profile::{self, Profile},
 };
-use std::process::Command;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -74,106 +79,316 @@ fn choice(ui: &mut Ui, title: &str, idx: &mut usize, options: &[&str]) {
             });
     });
 }
-fn options(ui: &mut Ui, p: &mut Profile) {
+/// One sentence on what an option does and what it needs.
+fn flag(ui: &mut Ui, on: &mut bool, label: &str, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(on, label);
+        ui.weak(text);
+    });
+}
+/// Effect and requirement of each entry in `profile::FG`.
+const FG_TEXT: [&str; 11] = [
+    "Das Spiel entscheidet selbst.",
+    "Schaltet DLSS Frame Generation im Spiel ab.",
+    "Zwischenbilder von NVIDIA. Das Spiel muss DLSS Frame Generation anbieten. 2× braucht RTX 40, höhere Faktoren RTX 50.",
+    "Zwischenbilder aus dem Treiber für Vulkan, auch für Spiele ohne eigenes FG. Braucht RTX 40 oder neuer. FG im Spiel ausschalten.",
+    "Zwischenbilder über das Layer nv-vfg-vk. Braucht eine RTX-Karte und das installierte Layer und kostet etwa ein Bild Verzögerung. FG im Spiel ausschalten.",
+    "Zwischenbilder über lsfg-vk. Braucht das installierte Layer und Lossless Scaling aus Steam. FG im Spiel ausschalten.",
+    "Lädt ein OptiScaler, das schon im Spielordner liegt. Alles Weitere steht im Menü des Mods.",
+    "Lädt DLSS Unlocked, das schon im Spielordner liegt. Alles Weitere steht im Menü des Mods.",
+    "DLSS Frame Generation auf RTX 30. Braucht das installierte dlssg-open und eine passende DXVK-NVAPI.",
+    "Smooth Motion auf RTX 30. Braucht das SM86-Layer passend zum Treiber. FG im Spiel ausschalten.",
+    "Proton lädt OptiScaler selbst und legt es im Prefix ab. Braucht GE-Proton ab 11-12 oder CachyOS-Proton ab 20261014.",
+];
+const HDR_TEXT: [&str; 4] = [
+    "Das Spiel und Proton entscheiden selbst.",
+    "Gibt das HDR des Spiels aus. Braucht einen HDR-Bildschirm und GE- oder CachyOS-Proton, mit anderem Proton Gamescope.",
+    "Rechnet normale Bilder in HDR um. Braucht das installierte Layer nv-hdr-vk und einen HDR-Bildschirm. Nur für Spiele ohne eigenes HDR.",
+    "Das Spiel bekommt keinen HDR-Bildschirm gemeldet.",
+];
+const SOURCE_TEXT: [&str; 3] = [
+    "Es gelten die Dateien im Spielordner und die Auswahl im Katalog.",
+    "Proton lädt eine neuere DLSS-Version und verwendet sie statt der Spieldatei. Braucht GE- oder CachyOS-Proton.",
+    "Der Treiber lädt neuere DLSS-Versionen nach. GE empfiehlt dafür Treiber R620 oder neuer.",
+];
+fn options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
     card(ui, |ui| {
-        ui.strong("DLSS und Laufzeit");
-        choice(ui, "Quelle", &mut p.runtime, &profile::RUNTIME);
-        if p.runtime == 1 {
-            ui.horizontal(|ui| {
-                ui.label("Version · 1 für automatisch");
-                ui.text_edit_singleline(&mut p.version);
-            });
+        ui.strong("Grundeinstellungen");
+        if runner.kind == RunnerKind::Unknown {
+            ui.weak("Proton-Version des Spiels nicht bekannt.");
+        } else {
+            ui.weak(format!("Das Spiel läuft mit: {}", support::title(runner)));
         }
-        if p.runtime == 2 {
-            ui.weak(
-                "Erfordert NGX-Unterstützung des Proton-Builds. GE nennt Treiber R620 oder neuer.",
-            );
-        }
+        ui.add_space(4.);
         choice(ui, "Super Resolution", &mut p.mode, &profile::MODES);
-        choice(ui, "SR-Modell", &mut p.sr, &profile::SR);
-        choice(ui, "Ray Reconstruction", &mut p.rr_mode, &profile::MODES);
-        choice(ui, "RR-Modell", &mut p.rr, &profile::RR);
-        if p.mode == 6 || p.rr_mode == 6 {
+        ui.weak("Berechnet das Bild kleiner und vergrößert es mit DLSS. Braucht eine RTX-Karte und DLSS im Spiel.");
+        if p.mode == 6 {
             ui.add(egui::Slider::new(&mut p.scale, 33..=100).text("Skalierung in %"));
         }
-        ui.weak("RTX 20/30 · Zuerst K testen. M und L benötigen hier oft mehr Rechenzeit.");
-    });
-    card(ui, |ui| {
-        ui.strong("Zwischenbilder und HDR");
+        choice(ui, "SR-Modell", &mut p.sr, &profile::SR);
+        ui.weak("„–“ lässt das Modell des Spiels. Auf RTX 20 und 30 zuerst K testen, L und M kosten dort oft mehr Rechenzeit.");
+        ui.add_space(4.);
         choice(ui, "Frame Generation", &mut p.fg, &profile::FG);
-        if matches!(p.fg, 2 | 4 | 5) {
+        ui.weak(FG_TEXT[p.fg]);
+        let own_factor = p.fg == 5 && !p.lsfg_profile.trim().is_empty();
+        if matches!(p.fg, 2 | 4 | 5) && !own_factor {
             let max = if p.fg == 4 { 4 } else { 6 };
             p.multiplier = p.multiplier.min(max);
             ui.add(egui::Slider::new(&mut p.multiplier, 2..=max).text("Faktor"));
         }
-        match p.fg {
-            2 => {
-                choice(ui, "FG-Modell", &mut p.model, &profile::FM);
-                ui.checkbox(&mut p.dynamic, "Dynamisches MFG · experimentell");
-                if p.dynamic {
-                    ui.add(egui::Slider::new(&mut p.target, 30..=500).text("Ziel-FPS"));
-                }
-                ui.weak("Erfordert Spielintegration. 2× ab RTX 40, höhere Faktoren auf RTX 50. Preset C und dynamisches MFG je Spiel prüfen.");
-            }
-            3 => {
-                ui.weak("NVIDIA Vulkan-Layer ab RTX 40. Spielinternes FG deaktivieren.");
-            }
-            4 => {
-                ui.weak(
-                    "nv-vfg-vk · RTX, Vulkan 64 Bit. Zusätzliche Latenz um etwa ein Spielbild.",
-                );
-            }
-            5 => {
-                ui.weak("Erfordert eine separat konfigurierte lsfg-vk-Installation mit passendem Modell.");
-            }
-            6 | 7 => {
-                choice(ui, "Installierte Proxy-DLL", &mut p.proxy, &profile::PROXY);
-                ui.weak("Das Profil aktiviert den installierten Proxy. FG-Anbieter und Faktor im Mod-Menü einstellen.");
-            }
-            8 => {
-                ui.weak("Benötigt das separat installierte dlssg-open mit passendem Proton und Ampere-GPU.");
-            }
-            9 => {
-                ui.weak("Benötigt den SM86-Layer für den aktuellen NVIDIA-Treiber.");
-            }
-            _ => {}
+        if matches!(p.fg, 6 | 7 | 10) {
+            choice(ui, "Name der Proxy-DLL", &mut p.proxy, &profile::PROXY);
+            ui.weak(if p.fg == 10 {
+                "Unter diesem Namen lädt Proton OptiScaler. dxgi passt meistens."
+            } else {
+                "So heißt die Datei des Mods im Spielordner, ohne „.dll“."
+            });
         }
+        ui.add_space(4.);
         choice(ui, "HDR", &mut p.hdr, &profile::HDR);
-        if p.hdr == 2 {
-            ui.add(egui::Slider::new(&mut p.nits, 100..=4000).text("Spitzenhelligkeit in Nits"));
-            ui.add(egui::Slider::new(&mut p.saturation, -100..=100).text("Sättigung"));
-            ui.weak("Nur für SDR-Inhalte. HDR-Ausgabe und nv-hdr-vk müssen verfügbar sein.");
-        }
+        ui.weak(HDR_TEXT[p.hdr]);
+        ui.add_space(4.);
+        ui.add(egui::Slider::new(&mut p.fps, 0..=500).text("FPS-Limit"));
+        ui.weak("0 heißt kein Limit. Begrenzt DirectX-Spiele, mit Gamescope auch alle anderen. Zwischenbilder zählen je nach Verfahren mit.");
+        flag(
+            ui,
+            &mut p.hud,
+            "MangoHud",
+            "Zeigt FPS und Auslastung an. MangoHud muss installiert sein.",
+        );
+        flag(
+            ui,
+            &mut p.indicator,
+            "DLSS-Anzeige",
+            "Blendet im Spiel ein, welche DLSS-Version und welches Modell laufen.",
+        );
+        flag(
+            ui,
+            &mut p.gamemode,
+            "GameMode",
+            "Fordert beim Start den Spielemodus des Systems an. GameMode muss installiert sein.",
+        );
     });
     card(ui, |ui| {
-        ui.strong("Proton und Werkzeuge");
+        let title = if advanced(p) {
+            "Erweitert · Einstellungen geändert"
+        } else {
+            "Erweitert"
+        };
+        egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+            .id_salt("advanced")
+            .show(ui, |ui| advanced_options(ui, p, runner));
+    });
+}
+/// Whether something differs from the defaults that is only visible under "Erweitert".
+fn advanced(p: &Profile) -> bool {
+    let d = Profile::default();
+    let basic = Profile {
+        mode: p.mode,
+        scale: p.scale,
+        sr: p.sr,
+        fg: p.fg,
+        multiplier: p.multiplier,
+        proxy: p.proxy,
+        hdr: p.hdr,
+        fps: p.fps,
+        hud: p.hud,
+        indicator: p.indicator,
+        gamemode: p.gamemode,
+        dlls: p.dlls.clone(),
+        ..d
+    };
+    basic != *p
+}
+fn advanced_options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
+    ui.strong("DLSS-Dateien");
+    choice(ui, "Quelle", &mut p.runtime, &profile::RUNTIME);
+    ui.weak(SOURCE_TEXT[p.runtime]);
+    if p.runtime == 1 {
+        ui.horizontal(|ui| {
+            ui.label("Version · 1 für automatisch");
+            ui.add(egui::TextEdit::singleline(&mut p.version).desired_width(120.));
+        });
+    }
+    if p.runtime == 1 || p.sl_upgrade {
+        flag(
+            ui,
+            &mut p.sl_upgrade,
+            "Streamline-Upgrade",
+            "Tauscht auch Streamline, für Spiele mit zu alter Fassung. Braucht GE-Proton ab 11-13.",
+        );
+    }
+    flag(
+        ui,
+        &mut p.streamline,
+        "Streamline-Vorgaben",
+        "Erlaubt dem Treiber, Streamline-Dateien des Spiels durch neuere zu ersetzen.",
+    );
+    ui.add_space(8.);
+    ui.strong("Ray Reconstruction");
+    choice(ui, "Modus", &mut p.rr_mode, &profile::MODES);
+    if p.rr_mode == 6 && p.mode != 6 {
+        ui.add(egui::Slider::new(&mut p.scale, 33..=100).text("Skalierung in %"));
+    }
+    choice(ui, "RR-Modell", &mut p.rr, &profile::RR);
+    ui.weak(
+        "Entrauscht Raytracing mit DLSS. Wirkt nur in Spielen, die Ray Reconstruction anbieten.",
+    );
+    if matches!(p.fg, 2 | 4 | 5 | 9) {
+        ui.add_space(8.);
+        ui.strong("Frame Generation");
+    }
+    match p.fg {
+        2 => {
+            choice(ui, "FG-Modell", &mut p.model, &profile::FM);
+            ui.weak("„–“ lässt das Modell des Spiels.");
+            flag(
+                ui,
+                &mut p.dynamic,
+                "Dynamischer Faktor",
+                "Passt den Faktor bis zum eingestellten Höchstwert an. Braucht RTX 50 und ein Spiel, das ihn unterstützt.",
+            );
+            if p.dynamic {
+                flag(
+                    ui,
+                    &mut p.target_auto,
+                    "Ziel automatisch",
+                    "Der Treiber wählt die Ziel-FPS selbst.",
+                );
+                if !p.target_auto {
+                    ui.add(egui::Slider::new(&mut p.target, 30..=500).text("Ziel-FPS"));
+                }
+            }
+        }
+        4 => {
+            choice(ui, "Qualität", &mut p.vfg_quality, &profile::VFG_QUALITY);
+            ui.weak("Höhere Qualität kostet mehr Rechenzeit. Die Vorgabe des Layers ist Mittel.");
+        }
+        5 => {
+            ui.horizontal(|ui| {
+                ui.label("Profil aus lsfg-vk");
+                ui.add(egui::TextEdit::singleline(&mut p.lsfg_profile).desired_width(200.));
+            });
+            ui.weak("Mit einem Namen gilt dieses Profil aus der eigenen lsfg-vk-Konfiguration. Ohne Namen setzt die App nur den Faktor, und die Konfigurationsdatei samt Pfad zu Lossless Scaling bleibt außen vor.");
+        }
+        9 => {
+            flag(
+                ui,
+                &mut p.sm86_toggle,
+                "Im Spiel umschaltbar",
+                "Startet ausgeschaltet. Ein- und ausschalten mit dem Befehl „smtoggle“ aus dem SM86-Projekt.",
+            );
+        }
+        _ => {}
+    }
+    if p.hdr == 2 {
+        ui.add_space(8.);
+        ui.strong("TrueHDR");
+        ui.add(egui::Slider::new(&mut p.nits, 400..=2000).text("Spitzenhelligkeit in Nits"));
+        ui.weak("Auf die Helligkeit des Bildschirms einstellen.");
+        ui.add(egui::Slider::new(&mut p.middle_grey, 10..=100).text("Mittelgrau"));
+        ui.weak("Helligkeit mittlerer Töne, Vorgabe 50.");
+        ui.add(egui::Slider::new(&mut p.contrast, -100..=100).text("Kontrast"));
+        ui.add(egui::Slider::new(&mut p.saturation, -100..=100).text("Sättigung"));
+        ui.weak("0 lässt Kontrast und Sättigung unverändert.");
+    }
+    ui.add_space(8.);
+    ui.strong("Gamescope");
+    flag(
+        ui,
+        &mut p.gamescope,
+        "In Gamescope starten",
+        "Eigenes Fenster für das Spiel, auch für HDR mit jedem Proton. Gamescope muss installiert sein.",
+    );
+    if p.gamescope {
         ui.horizontal_wrapped(|ui| {
-            for (v, k) in [
-                (&mut p.nvapi, "NVAPI anfordern"),
-                (&mut p.hags, "Wine HAGS"),
-                (&mut p.indicator, "DLSS-Indikator"),
-                (&mut p.streamline, "Streamline-Override"),
-                (&mut p.sl_upgrade, "GE Streamline-Upgrade"),
-                (&mut p.reflex, "Vulkan Reflex-Layer"),
-                (&mut p.wayland, "Wine Wayland"),
-                (&mut p.gamemode, "GameMode"),
-                (&mut p.gamescope, "Gamescope"),
-                (&mut p.hud, "MangoHud"),
-                (&mut p.log, "Proton-Log"),
-            ] {
-                ui.checkbox(v, k);
+            ui.label("Auflösung");
+            ui.add(egui::DragValue::new(&mut p.gamescope_width).range(0..=16384));
+            ui.label("×");
+            ui.add(egui::DragValue::new(&mut p.gamescope_height).range(0..=16384));
+            for (w, h) in [(1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+                if ui.small_button(format!("{w} × {h}")).clicked() {
+                    (p.gamescope_width, p.gamescope_height) = (w, h)
+                }
             }
         });
-        ui.add(
-            egui::Slider::new(&mut p.fps, 0..=500).text("FPS-Limit · 0 übernimmt Spielstandard"),
+        if p.gamescope_width == 0 || p.gamescope_height == 0 {
+            ui.colored_label(
+                Color32::YELLOW,
+                "Ohne Auflösung verwendet Gamescope 1280 × 720. Am besten die Auflösung des Bildschirms eintragen.",
+            );
+        }
+        flag(
+            ui,
+            &mut p.gamescope_fullscreen,
+            "Vollbild",
+            "Gamescope füllt den Bildschirm.",
         );
-        ui.collapsing("Experimentelle Grafikfunktionen",|ui|{
-            ui.checkbox(&mut p.nr,"DLSS Neural Rendering und Streamline NR");
-            ui.checkbox(&mut p.ser,"D3D12 Shader-Erweiterungen · SER");
-            ui.checkbox(&mut p.nvk,"Mesa NVK · DLSS");
-            if p.nvk{ui.checkbox(&mut p.nvk_compat,"Kompatible frühere GPU-Architekturen");}
-            ui.weak("OMM erfordert VK_KHR_opacity_micromap, VKD3D-Proton 3.1 und Spielunterstützung. Sichtbare Erweiterungen stehen unter System.");
-        });
+    }
+    ui.add_space(8.);
+    ui.strong("Proton");
+    for (on, label, text) in [
+        (
+            &mut p.wayland,
+            "Wine Wayland",
+            "Ausgabe ohne XWayland. Braucht GE- oder CachyOS-Proton und eine Wayland-Sitzung. Steam Input fällt dabei weg.",
+        ),
+        (
+            &mut p.nvapi,
+            "NVAPI erzwingen",
+            "Nur nötig, wenn ein Spiel die NVIDIA-Karte nicht erkennt. Ab Proton 9 ist NVAPI ohnehin an.",
+        ),
+        (
+            &mut p.reflex,
+            "Reflex-Layer für Vulkan-Spiele",
+            "Ergänzt NVIDIA Reflex in Vulkan-Spielen. DirectX-Spiele brauchen es nicht.",
+        ),
+        (
+            &mut p.log,
+            "Proton-Log",
+            "Schreibt steam-<ID>.log ins Benutzerverzeichnis. Nur zur Fehlersuche, kostet Leistung.",
+        ),
+    ] {
+        flag(ui, on, label, text);
+    }
+    ui.add_space(8.);
+    ui.strong("Experimentell");
+    for (on, label, text) in [
+        (
+            &mut p.ser,
+            "Shader Execution Reordering",
+            "Erlaubt DirectX-12-Spielen mit Raytracing, SER zu verwenden. Braucht RTX 40 oder neuer.",
+        ),
+        (
+            &mut p.nr,
+            "DLSS Neural Rendering",
+            "Erlaubt neuere Dateien und das neueste Modell. Laut NVIDIA nutzt es derzeit kein Spiel.",
+        ),
+        (
+            &mut p.hags,
+            "Wine HAGS",
+            "Setzt WINEHAGS. In Proton, GE und CachyOS fand sich kein Beleg für eine Wirkung.",
+        ),
+        (
+            &mut p.nvk,
+            "DLSS mit Mesa NVK",
+            "Nur für den freien Treiber NVK, nicht für den Treiber von NVIDIA.",
+        ),
+    ] {
+        flag(ui, on, label, text);
+    }
+    if p.nvk {
+        flag(
+            ui,
+            &mut p.nvk_compat,
+            "Ältere GPU-Architekturen",
+            "Schaltet in NVK den Kompatibilitätsmodus für DLSS ein.",
+        );
+    }
+    ui.weak(match support::check(Feature::Omm, runner) {
+        Support::Yes => "Opacity Micromaps · dieses Proton aktiviert sie von selbst, sobald Treiber und Spiel sie unterstützen. Einen Schalter gibt es nicht.",
+        Support::TooOld | Support::No if runner.kind != RunnerKind::Native => "Opacity Micromaps · dieses Proton hat sie noch nicht. GE-Proton ab 11-1 aktiviert sie von selbst, sobald Treiber und Spiel sie unterstützen.",
+        _ => "Opacity Micromaps · dafür gibt es keinen Schalter. Neuere Proton-Versionen aktivieren sie von selbst, sobald Treiber und Spiel sie unterstützen.",
     });
 }
 /// Reasons why requested options may stay without effect on this system.
@@ -244,13 +459,14 @@ impl Manager {
             Some(Request::Catalog) => self.page = 2,
             Some(Request::Backups) => self.page = 6,
             Some(Request::Activate) => {
-                let root = self.game.as_ref().unwrap().root.clone();
+                let g = self.game.as_ref().unwrap();
+                let (root, runner) = (g.root.clone(), g.runner_info.clone());
                 let e = &mut self.editor;
                 e.name = e.name.trim().to_owned();
                 let (name, draft) = (e.name.clone(), e.draft.clone());
                 let known = e.book.profiles.get(&name).cloned();
                 self.write_task(ui, move |data| {
-                    activation::activate(data, &root, &name, &draft, known.as_ref())
+                    activation::activate(data, &root, &name, &draft, known.as_ref(), &runner)
                 })
             }
             None => {}
@@ -343,7 +559,11 @@ impl Manager {
         ui.horizontal_wrapped(|ui| {
             ui.label("Vorlagen");
             for (i, name) in profile::PRESETS.iter().enumerate() {
-                if ui.button(*name).clicked() {
+                if ui
+                    .button(*name)
+                    .on_hover_text(profile::PRESET_HINTS[i])
+                    .clicked()
+                {
                     editor.draft = Profile::preset(i);
                     editor.name = name.to_string();
                     reset = true;
@@ -409,6 +629,7 @@ impl Manager {
                 installed: &self.versions.installed,
                 catalog: &self.versions.all,
                 history: &self.versions.history,
+                runner: &g.runner_info,
             },
             |tool| {
                 self.system
@@ -439,10 +660,14 @@ impl Manager {
                 start_report(ui, r);
             });
         }
-        options(ui, &mut editor.draft);
-        if let Ok(plan) = editor.draft.plan() {
+        options(ui, &mut editor.draft, &g.runner_info);
+        if let Ok(plan) = editor.draft.plan_for(&g.runner_info) {
+            let umu = self
+                .system
+                .as_ref()
+                .is_some_and(|s| s.tools.iter().any(|t| t == "umu-run"));
             card(ui, |ui| {
-                if let Err(e) = start_card(ui, g, &plan.preview(), current) {
+                if let Err(e) = start_card(ui, g, &plan.preview(), current, umu) {
                     self.message = format!("{e:#}")
                 }
             });
@@ -519,10 +744,16 @@ fn activation_card(
         }
     });
 }
-fn start_card(ui: &mut Ui, g: &Game, preview: &str, current: bool) -> anyhow::Result<()> {
+fn start_card(
+    ui: &mut Ui,
+    g: &Game,
+    preview: &str,
+    current: bool,
+    umu: bool,
+) -> anyhow::Result<()> {
     ui.strong("Spiel starten");
     ui.monospace(preview);
-    ui.weak("Angeforderte Optionen. Wirkungsnachweis im Spiel mit Indikator oder Log.");
+    ui.weak("Angeforderte Optionen. Ob sie wirken, zeigt erst das Spiel, zum Beispiel über die DLSS-Anzeige.");
     if !current {
         ui.label("Zum Starten mit diesem Profil zuerst „Aktivieren“ wählen.");
         return Ok(());
@@ -534,19 +765,21 @@ fn start_card(ui: &mut Ui, g: &Game, preview: &str, current: bool) -> anyhow::Re
     {
         ui.ctx().copy_text(preview.into())
     }
-    if let Some(id) = g.steam {
-        let exe = std::env::current_exe()?;
-        let quoted = exe.to_string_lossy().replace('\'', "'\"'\"'");
-        let cmd = format!("'{quoted}' --run {} %command%", profile::id(&g.root));
+    let app = std::env::current_exe()?;
+    let quoted = app.to_string_lossy().replace('\'', "'\"'\"'");
+    let starter = format!("'{quoted}' --run {}", profile::id(&g.root));
+    if g.steam.is_some() || g.shortcut.is_some() {
+        let cmd = format!("{starter} %command%");
         ui.label("Einmal in Steam unter Eigenschaften → Startoptionen eintragen. Weitere Profilwechsel übernimmt der Starter.");
         ui.monospace(&cmd);
         if ui.button("Profilstarter kopieren").clicked() {
             ui.ctx().copy_text(cmd)
         }
-        if ui
-            .button("In Steam starten")
-            .on_hover_text("Steam verwendet die dort gespeicherten Startoptionen")
-            .clicked()
+        if let Some(id) = g.steam
+            && ui
+                .button("In Steam starten")
+                .on_hover_text("Steam verwendet die dort gespeicherten Startoptionen")
+                .clicked()
         {
             Command::new("steam")
                 .args(["-applaunch", &id.to_string()])
@@ -555,8 +788,23 @@ fn start_card(ui: &mut Ui, g: &Game, preview: &str, current: bool) -> anyhow::Re
         }
         return Ok(());
     }
-    ui.weak("Für andere Launcher die Startoptionen in deren Umgebung übernehmen. Direktstart verwendet bei EXE-Dateien umu-run.");
-    if ui.button("Programm auswählen und starten …").clicked()
+    ui.label("Im Launcher des Spiels einmal als vorangestellten Befehl eintragen, in Lutris „Befehlspräfix“, in Heroic „Wrapper“. Weitere Profilwechsel übernimmt der Starter.");
+    ui.monospace(&starter);
+    if ui.button("Profilstarter kopieren").clicked() {
+        ui.ctx().copy_text(starter)
+    }
+    let direct = match direct(g, umu) {
+        Ok(direct) => direct,
+        Err(reason) => {
+            ui.label(reason);
+            return Ok(());
+        }
+    };
+    let label = match direct {
+        Direct::Linux => "Linux-Programm auswählen und starten …",
+        Direct::Umu { .. } => "Programm auswählen und starten …",
+    };
+    if ui.button(label).clicked()
         && let Some(path) = rfd::FileDialog::new()
             .set_directory(&g.root)
             .pick_file()
@@ -566,20 +814,119 @@ fn start_card(ui: &mut Ui, g: &Game, preview: &str, current: bool) -> anyhow::Re
             path.starts_with(&g.root),
             "Programm außerhalb des Spielordners"
         );
-        let mut cmd = Command::new(std::env::current_exe()?);
-        cmd.arg("--run")
-            .arg(profile::id(&g.root))
-            .current_dir(path.parent().unwrap());
-        if path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
-        {
-            cmd.arg("umu-run");
-            if let Some(pref) = &g.prefix {
-                cmd.env("WINEPREFIX", pref);
-            }
-        }
-        cmd.arg(path).spawn()?;
+        direct.command(&app, &g.root, &path)?.spawn()?;
     }
     Ok(())
+}
+/// How the app may start a game that does not belong to Steam.
+#[derive(Debug, PartialEq)]
+enum Direct {
+    Linux,
+    /// With the same Proton and prefix as the game's launcher.
+    Umu {
+        proton: PathBuf,
+        prefix: PathBuf,
+    },
+}
+/// Another Proton could rebuild the prefix, so an unclear one is a reason not to offer the start.
+fn direct(g: &Game, umu: bool) -> Result<Direct, String> {
+    let r = &g.runner_info;
+    let instead = format!("Das Spiel über {} starten.", g.launcher);
+    let proton = match r.kind {
+        RunnerKind::Native => return Ok(Direct::Linux),
+        RunnerKind::Unknown if g.prefix.is_none() => return Ok(Direct::Linux),
+        RunnerKind::Unknown => None,
+        RunnerKind::Wine => {
+            return Err(format!(
+                "Kein Direktstart, weil dieses Spiel mit Wine läuft und die App nur Proton über umu-run starten kann. {instead}"
+            ));
+        }
+        _ => r.path.clone().filter(|p| p.join("proton").is_file()),
+    };
+    let (Some(proton), Some(prefix)) = (proton, g.prefix.clone()) else {
+        return Err(format!(
+            "Kein Direktstart, weil Proton-Version oder Prefix dieses Spiels nicht bekannt sind. {instead}"
+        ));
+    };
+    if g.launcher == "Bottles" {
+        return Err(format!(
+            "Kein Direktstart, weil Bottles seine Prefixes selbst verwaltet. {instead}"
+        ));
+    }
+    if !umu {
+        return Err(format!(
+            "Kein Direktstart, weil umu-run nicht installiert ist. {instead}"
+        ));
+    }
+    Ok(Direct::Umu { proton, prefix })
+}
+impl Direct {
+    fn command(&self, app: &Path, root: &Path, program: &Path) -> anyhow::Result<Command> {
+        let windows = program
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("exe"));
+        let mut cmd = Command::new(app);
+        cmd.arg("--run")
+            .arg(profile::id(root))
+            .current_dir(program.parent().unwrap_or(root));
+        match self {
+            Direct::Umu { proton, prefix } if windows => {
+                cmd.arg("umu-run")
+                    .env("PROTONPATH", proton)
+                    .env("WINEPREFIX", prefix)
+                    .env("GAMEID", "umu-default");
+            }
+            _ => anyhow::ensure!(
+                !windows,
+                "Windows-Programme startet die App hier nicht, weil sie Proton-Version und Prefix nicht kennt. Bitte den Launcher des Spiels verwenden."
+            ),
+        }
+        cmd.arg(program);
+        Ok(cmd)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn direct_start_uses_the_launchers_proton_or_none() {
+        let t = tempfile::tempdir().unwrap();
+        let ge = t.path().join("GE-Proton11-20");
+        std::fs::create_dir(&ge).unwrap();
+        std::fs::write(ge.join("proton"), "").unwrap();
+        let mut g = Game {
+            launcher: "Lutris".into(),
+            root: "/spiel".into(),
+            prefix: Some("/prefix".into()),
+            ..Default::default()
+        };
+        g.runner_info.kind = RunnerKind::GeProton;
+        assert!(direct(&g, true).unwrap_err().contains("Lutris starten"));
+        g.runner_info.path = Some(ge.clone());
+        assert!(direct(&g, false).unwrap_err().contains("umu-run"));
+        let start = direct(&g, true).unwrap();
+        let cmd = start
+            .command(Path::new("/app"), &g.root, Path::new("/spiel/bin/x.EXE"))
+            .unwrap();
+        let env: Vec<_> = cmd.get_envs().map(|(k, v)| (k, v.unwrap())).collect();
+        assert!(env.contains(&("PROTONPATH".as_ref(), ge.as_os_str())));
+        assert!(env.contains(&("WINEPREFIX".as_ref(), "/prefix".as_ref())));
+        assert_eq!(cmd.get_args().nth(2).unwrap(), "umu-run");
+        g.launcher = "Bottles".into();
+        assert!(direct(&g, true).is_err());
+        g.launcher = "Heroic".into();
+        g.prefix = None;
+        assert!(direct(&g, true).is_err());
+        g.runner_info = Runner {
+            kind: RunnerKind::Wine,
+            ..Default::default()
+        };
+        assert!(direct(&g, true).unwrap_err().contains("Wine"));
+        g.runner_info = Runner::native();
+        let linux = direct(&g, false).unwrap();
+        assert_eq!(linux, Direct::Linux);
+        let run = |p: &str| linux.command(Path::new("/app"), &g.root, Path::new(p));
+        assert!(run("/spiel/start.sh").is_ok());
+        assert!(run("/spiel/x.exe").is_err());
+    }
 }

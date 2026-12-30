@@ -1,7 +1,10 @@
 //! Which Wine or Proton build a launcher uses for a game.
 use super::{read_text, vdf};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunnerKind {
@@ -157,6 +160,71 @@ pub fn describe(name: &str, path: Option<PathBuf>, proton: bool) -> Runner {
     }
 }
 
+/// The build that a launcher is about to use, read from the command it hands over.
+///
+/// Costs one small file, a search through the launcher's settings would take too long at a start.
+pub fn from_command(
+    argv: &[OsString],
+    root: &Path,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Runner {
+    let build = |dir: &Path, proton| describe(&super::folder_name(dir), Some(dir.into()), proton);
+    for arg in argv.iter().map(Path::new) {
+        let Some(name) = arg.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == "proton" && arg.is_file() {
+            return build(arg.parent().unwrap_or(arg), true);
+        }
+        if name == "umu-run" || name == "umu_run.py" {
+            let wanted = env("PROTONPATH").unwrap_or_default();
+            let path = Path::new(&wanted);
+            if path.is_absolute() && path.is_dir() {
+                return build(path, true);
+            }
+            // umu also takes the name of an installed build, or picks its own.
+            let local = env("HOME").map(|home| {
+                Path::new(&home)
+                    .join(".local/share/Steam/compatibilitytools.d")
+                    .join(path)
+            });
+            let name = match path.to_str() {
+                Some("") | None => "UMU-Proton",
+                Some(name) => name,
+            };
+            return describe(name, local.filter(|_| name != "UMU-Proton"), true);
+        }
+        if ["wine", "wine64", "wine-preloader", "wine64-preloader"].contains(&name) {
+            let dir = arg
+                .parent()
+                .filter(|p| p.ends_with("bin"))
+                .and_then(Path::parent)
+                .filter(|p| *p != Path::new("/usr"));
+            let mut found = dir.map_or_else(|| describe("Wine", None, false), |d| build(d, false));
+            found.kind = RunnerKind::Wine;
+            return found;
+        }
+    }
+    let windows = |p: &Path| {
+        p.extension().is_some_and(|e| {
+            ["exe", "bat", "cmd", "msi"]
+                .iter()
+                .any(|w| e.eq_ignore_ascii_case(w))
+        })
+    };
+    let argv = || argv.iter().map(Path::new);
+    let own = |p: &Path| {
+        p.is_absolute()
+            && p.canonicalize()
+                .is_ok_and(|p| p.starts_with(root) && p.is_file())
+    };
+    if !argv().any(windows) && argv().any(own) {
+        Runner::native()
+    } else {
+        Runner::default()
+    }
+}
+
 /// Folders with a `compatibilitytool.vdf`, as Steam itself searches them.
 pub fn custom_tools(steam: &Path) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
@@ -237,6 +305,45 @@ mod tests {
         assert_eq!(steam_name("Proton 9.0 (Beta)").unwrap(), "proton_9");
         assert!(steam_name("Protonen 3").is_none());
         assert!(steam_name("Proton").is_none());
+    }
+    #[test]
+    fn build_from_the_command() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (ge, game) = (base.join("ge"), base.join("Spiel"));
+        for dir in [&ge, &game, &base.join("w/bin")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(ge.join("version"), "1765000000 GE-Proton11-20\n").unwrap();
+        fs::write(ge.join("proton"), "").unwrap();
+        fs::write(game.join("start.sh"), "").unwrap();
+        fs::write(game.join("x.exe"), "").unwrap();
+        let path = |p: &str| base.join(p).into_os_string();
+        let ask = |argv: &[OsString], proton: Option<&str>| {
+            let r = from_command(argv, &game, &|key| {
+                proton.filter(|_| key == "PROTONPATH").map(path)
+            });
+            (r.kind, r.version)
+        };
+        let ge = (RunnerKind::GeProton, "GE-Proton11-20".to_owned());
+        let run = "waitforexitandrun".into();
+        assert_eq!(
+            ask(&[path("ge/proton"), run, path("Spiel/x.exe")], None),
+            ge
+        );
+        let umu = ["umu-run".into(), path("Spiel/x.exe")];
+        assert_eq!(ask(&umu, Some("ge")), ge);
+        assert_eq!(ask(&umu, None).0, RunnerKind::OtherProton);
+        assert_eq!(
+            ask(&[path("w/bin/wine"), path("Spiel/x.exe")], None).0,
+            RunnerKind::Wine
+        );
+        assert_eq!(ask(&[path("Spiel/start.sh")], None).0, RunnerKind::Native);
+        assert_eq!(ask(&[path("Spiel/x.exe")], None).0, RunnerKind::Unknown);
+        assert_eq!(
+            ask(&["/bin/sh".into(), "-c".into()], None).0,
+            RunnerKind::Unknown
+        );
     }
     #[test]
     fn version_file_wins_over_the_folder_name() {

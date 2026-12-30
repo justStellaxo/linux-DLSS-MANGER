@@ -3,9 +3,12 @@ use crate::{
     activation,
     book::Book,
     catalog, confirm,
-    library::{self, SteamUpdate},
-    notify, profile,
-    profile::Plan,
+    library::{self, Runner, RunnerKind, SteamUpdate, from_command},
+    notify,
+    profile::{
+        self, INDICATOR, Plan,
+        support::{self, Feature, Support},
+    },
     storage, swap, system,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -34,6 +37,9 @@ pub struct Report {
     pub profile: String,
     pub outcome: Outcome,
     pub notes: Vec<String>,
+    /// The game's prefix shows the DLSS indicator because a profile asked for it.
+    #[serde(default)]
+    pub indicator: bool,
 }
 impl Report {
     pub fn when(&self) -> String {
@@ -77,9 +83,16 @@ struct Start {
     profile: String,
     plan: Plan,
     notes: Vec<String>,
+    indicator: bool,
 }
 /// Decides what may run. An error means the game must not start.
-fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool) -> Result<()> {
+fn prepare(
+    data: &Path,
+    key: &str,
+    start: &mut Start,
+    has: impl Fn(&str) -> bool,
+    runner: impl Fn(&Path) -> Runner,
+) -> Result<()> {
     ensure!(
         valid(key),
         "Die Startoption ist unvollständig. Im DLSS Manager den Profilstarter neu kopieren."
@@ -107,6 +120,7 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
     );
     let book = book.follow(data)?;
     start.game = book.root.clone();
+    start.indicator = last(data, &book.root).is_some_and(|r| r.indicator);
     ensure!(
         !history
             .iter()
@@ -152,7 +166,9 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
         update.reason().unwrap_or_default()
     );
     start.notes = activation::drop_missing(&mut p, has);
-    let plan = match p.plan() {
+    // Steam may use another Proton by now than when the profile was activated.
+    let runner = runner(&book.root);
+    let mut plan = match p.plan_for(&runner) {
         Ok(plan) => plan,
         Err(e) if p.mods() => return Err(e.context("Das aktive Profil ist ungültig")),
         Err(e) => {
@@ -198,16 +214,31 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
             );
         }
     }
+    start.notes.append(&mut plan.notes);
+    let shown = plan.env.contains_key(INDICATOR);
+    let can = support::check(Feature::Indicator, &runner);
+    let reset = start.indicator
+        && !shown
+        && matches!(can, Support::Yes | Support::Unknown)
+        && runner.kind != RunnerKind::Native
+        && std::env::var_os(INDICATOR).is_none();
+    if reset {
+        // Valve's Proton leaves the switch in the prefix, turning it off takes one more start.
+        let off = "DLSSIndicator=0,DLSSGIndicator=0";
+        plan.env.insert(INDICATOR.into(), off.into());
+    }
+    start.indicator = shown || start.indicator && !reset;
     start.plan = plan;
     Ok(())
 }
 fn report(data: Option<&Path>, key: &str, start: &Start, outcome: Outcome) {
-    let r = Report {
+    let mut r = Report {
         time: chrono::Utc::now().timestamp(),
         game: start.game.clone(),
         profile: start.profile.clone(),
         outcome,
         notes: start.notes.clone(),
+        indicator: start.indicator,
     };
     // After a takeover the app looks for the report under the new folder.
     let own = profile::id(&start.game);
@@ -216,6 +247,10 @@ fn report(data: Option<&Path>, key: &str, start: &Start, outcome: Outcome) {
     } else {
         &own
     };
+    if outcome == Outcome::Blocked {
+        let before = data.and_then(|d| storage::load::<Report>(&report_file(d, key)).ok());
+        r.indicator = before.is_some_and(|b| b.indicator)
+    }
     for note in &r.notes {
         eprintln!("DLSS Manager · {note}")
     }
@@ -242,7 +277,8 @@ pub fn run(data: Result<PathBuf>, key: &str, args: Vec<OsString>) {
         let data = data.as_ref().map_err(|e| anyhow!("{e:#}"))?;
         // Kept until `exec` closes the file.
         let _guard = swap::start_lock(data, Duration::from_secs(3))?;
-        prepare(data, key, &mut start, system::installed)?;
+        let runner = |root: &Path| from_command(&args, root, &|key| std::env::var_os(key));
+        prepare(data, key, &mut start, system::installed, runner)?;
         let mut cmd = start.plan.command(args)?;
         report(
             Some(data),
@@ -321,7 +357,8 @@ mod tests {
         }
         fn start(&self, root: &Path) -> Result<Start> {
             let mut start = Start::default();
-            prepare(&self.data, &profile::id(root), &mut start, |_| true)?;
+            let runner = |_: &Path| Runner::default();
+            prepare(&self.data, &profile::id(root), &mut start, |_| true, runner)?;
             Ok(start)
         }
         #[track_caller]

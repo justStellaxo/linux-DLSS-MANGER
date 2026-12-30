@@ -103,7 +103,9 @@ impl Setup {
         cmd.env("XDG_DATA_HOME", self.tmp.path())
             .env("NOTIFY_LOG", self.tmp.path().join("message"))
             .env("PATH", self.tmp.path().join("bin"))
+            .env_remove("DXVK_CONFIG")
             .env_remove("DXVK_FRAME_RATE")
+            .env_remove("PROTONPATH")
             .args(["--run", &self.id]);
         cmd
     }
@@ -111,7 +113,7 @@ impl Setup {
         self.run_command(self.command().args([
             "/bin/sh",
             "-c",
-            "echo started limit=$DXVK_FRAME_RATE",
+            "echo started limit=$VKD3D_FRAME_RATE",
         ]))
     }
     fn run_command(&self, cmd: &mut Command) -> Run {
@@ -279,4 +281,105 @@ fn keeps_inherited_dll_overrides() {
             .args(["/bin/sh", "-c", "echo started \"$WINEDLLOVERRIDES\""]),
     );
     assert_eq!(r.output, "started dinput8=n,b;winmm=n,b\n");
+}
+
+/// A stand-in for a Proton build that prints what reaches the game.
+fn proton(t: &Setup, version: &str, print: &str) -> PathBuf {
+    let dir = t.tmp.path().join("Proton");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("version"), format!("1765000000 {version}\n")).unwrap();
+    tool(&dir, "proton", &format!("echo \"started {print}\""));
+    dir.join("proton")
+}
+#[test]
+fn options_follow_the_proton_that_really_starts() {
+    let t = setup(json!({"schema":2,"fps":60,"sr":"K","mode":"quality"}));
+    let print = "$DXVK_NVAPI_DRS_SETTINGS/$DXVK_CONFIG/$DXVK_FRAME_RATE";
+    let limit = "dxgi.maxFrameRate=60;d3d9.maxFrameRate=60";
+    for (version, drs, outcome) in [
+        (
+            "GE-Proton11-20",
+            "NGX_DLSS_SR_OVERRIDE=on,NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_K,NGX_DLSS_SR_MODE=2",
+            "started",
+        ),
+        ("proton-9.0-4", "", "reduced"),
+    ] {
+        let program = proton(&t, version, print);
+        let mut cmd = t.command();
+        cmd.env("DXVK_CONFIG", "dxgi.syncInterval=1")
+            .env("DXVK_FRAME_RATE", "30")
+            .arg(program)
+            .args(["waitforexitandrun", "/spiel/x.exe"]);
+        let r = t.run_command(&mut cmd);
+        assert_eq!(
+            r.output,
+            format!("started {drs}/dxgi.syncInterval=1;{limit}/\n")
+        );
+        assert_eq!(r.outcome(), outcome, "{}", r.message);
+        if outcome == "reduced" {
+            r.reduced("Proton 9.0-4 ist dafür zu alt");
+        }
+    }
+}
+#[test]
+fn umu_names_its_proton_by_variable() {
+    let t = setup(json!({"schema":2,"wayland":true}));
+    tool(
+        &t.tmp.path().join("bin"),
+        "umu-run",
+        "echo \"started $PROTON_ENABLE_WAYLAND\"",
+    );
+    let folder = proton(&t, "proton-11.0-3", "").parent().unwrap().to_owned();
+    let start = |set: bool| {
+        let mut cmd = t.command();
+        if set {
+            cmd.env("PROTONPATH", &folder);
+        }
+        t.run_command(cmd.args(["umu-run", "/spiel/x.exe"]))
+    };
+    let r = start(true);
+    r.reduced("Wine Wayland");
+    assert_eq!(r.output, "started \n");
+    let r = start(false);
+    assert_eq!((r.output.as_str(), r.outcome()), ("started 1\n", "started"));
+}
+#[test]
+fn game_variables_stay_out_of_gamescope() {
+    let t = setup(json!({
+        "schema":2,"fg":"nv_vfg_vk","gamescope":true,"gamescope_width":1920,"gamescope_height":1080
+    }));
+    let bin = t.tmp.path().join("bin");
+    symlink("/usr/bin/env", bin.join("env")).unwrap();
+    tool(
+        &bin,
+        "gamescope",
+        "echo \"outer=$NV_VFG_VK $*\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"",
+    );
+    let r = t.run_command(
+        t.command()
+            .args(["/bin/sh", "-c", "echo started $NV_VFG_VK"]),
+    );
+    assert_eq!(
+        r.output,
+        "outer= -W 1920 -H 1080 -- env NV_VFG_VK=1 NV_VFG_VK_MULTIPLIER=2 /bin/sh -c echo started $NV_VFG_VK\nstarted 1\n"
+    );
+    assert_eq!(r.outcome(), "started");
+}
+#[test]
+fn indicator_is_turned_off_once() {
+    let t = setup(json!({"schema":2,"indicator":true}));
+    let book = |active: Value| {
+        t.write(json!({"schema":2,"root":t.game,"selected":"Demo","active":active,"profiles":{}}))
+    };
+    let start = || {
+        let show = "echo \"started $DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS\"";
+        t.run_command(t.command().args(["/bin/sh", "-c", show]))
+    };
+    let on = "started DLSSIndicator=1024,DLSSGIndicator=2\n";
+    assert_eq!(start().output, on);
+    book(json!({"schema":2}));
+    // A start that does not take place keeps the reminder.
+    t.run_command(&mut t.command()).blocked("Spielbefehl fehlt");
+    assert_eq!(start().output, "started DLSSIndicator=0,DLSSGIndicator=0\n");
+    assert_eq!(start().output, "started \n");
 }

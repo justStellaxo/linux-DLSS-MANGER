@@ -48,10 +48,60 @@ Deine Daten bleiben erhalten. Das Skript nennt den Ordner, siehe [Sicherungen un
 
 1. **Spiele** öffnen und das Spiel auswählen. Steam wird über die Bibliotheken und App-Manifeste gelesen. Dazu kommen Spiele, die in Steam von Hand hinzugefügt wurden. Proton, Steam Linux Runtime und andere Werkzeuge erscheinen nicht in der Liste. Für Heroic, Faugus, Bottles, Lutris und lokale Desktop-Einträge liest die App unterstützte JSON-, YAML- oder Desktop-Dateien. Befehle daraus führt sie nie aus. Fehlt ein Titel, über **Ordner** das vollständige Spielverzeichnis hinzufügen. Nennt ein Launcher nur das Programm, zum Beispiel in `bin/x64`, sucht die App den Spielordner darüber. Lässt er sich nicht sicher bestimmen, durchsucht sie auch die umgebenden Ordner, aber nie über den Bibliotheksordner, das Benutzerverzeichnis, das Laufwerk oder `Program Files` hinaus.
 2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Freischaltungen für NVIDIA-Karten stehen daneben unter **Unlocks**. Die Empfehlungen richten sich nach dem Chip jeder erkannten Karte. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
-3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Die App zeigt den Fortschritt, und der Download lässt sich abbrechen. Von selbst endet er erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und DLLs werden ebenfalls akzeptiert. Nur Dateien aus vertrauenswürdiger Quelle verwenden. Der Manager prüft PE-Architektur, Exportnamen, Produktversion und SHA-256. Er verifiziert keine Authenticode-Signaturen.
-4. Für jede gefundene Datei festlegen, welche Version das Profil verwendet. **Original des Spiels** steht für die Datei, die das Spiel selbst mitbringt. Auch die installierte Version lässt sich fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Im Katalog wird nur ausgewählt, getauscht wird noch nichts. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Native Linux-Bibliotheken mit der Endung `.so` werden im Inventar aufgeführt und bleiben unverändert.
+3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Die App zeigt den Fortschritt, und der Download lässt sich abbrechen. Von selbst endet er erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und einzelne Dateien werden ebenfalls akzeptiert. Der Manager prüft Architektur, internen Namen, Version, SHA-256 und bei Windows-DLLs die Signatur. Mehr dazu unter [Herkunft und Signatur](#herkunft-und-signatur).
+4. Für jede gefundene Datei festlegen, welche Version das Profil verwendet. **Original des Spiels** steht für die Datei, die das Spiel selbst mitbringt. Auch die installierte Version lässt sich fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Im Katalog wird nur ausgewählt, getauscht wird noch nichts. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Für Streamline und für native Linux-Spiele gelten eigene Regeln, siehe [Streamline](#streamline) und [Native Linux-Spiele](#native-linux-spiele).
 5. **Profile** öffnen. Eine Vorlage oder ein vorhandenes Profil als Ausgangspunkt wählen, Einstellungen anpassen und einen Namen vergeben. Eine Vorlage setzt die DLL-Auswahl auf **Original des Spiels** zurück, deshalb zuerst die Vorlage und danach die Versionen im Katalog wählen. **Speichern** merkt sich das Profil. Spieldateien und aktives Profil bleiben dabei, wie sie sind.
 6. Spiel beenden und **Aktivieren** wählen. Die App zeigt vorher, welche Dateien sie tauscht und was dem Start im Weg steht. Bei Dateiwechseln und externen Komponenten ist eine Bestätigung nötig. Danach ist das Profil samt passenden DLLs wirksam. Bei einem Wechsel des Spiels werden ungespeicherte Eingaben verworfen.
+
+### Herkunft und Signatur
+
+Windows-DLLs von NVIDIA tragen eine digitale Unterschrift. Die App rechnet sie bei jeder Datei nach, die in den Katalog kommt, und noch einmal direkt vor dem Einsetzen. Das Ergebnis steht im Katalog und bei den installierten DLSS-Dateien.
+
+| Anzeige | Bedeutung | Einsetzen |
+|---|---|---|
+| Von NVIDIA signiert, unverändert | Inhalt, Unterschrift und Zertifikat passen zusammen, das Zertifikat ist auf NVIDIA Corporation ausgestellt | ja |
+| Signatur beschädigt | Die Datei wurde nach dem Signieren verändert, oder das Zertifikat gehört zu den 2022 bei NVIDIA gestohlenen | nein |
+| Von jemand anderem signiert | Die Datei ist unverändert, stammt aber nicht von NVIDIA. Steht „Name nicht bestätigt“ dabei, hat sich der Unterzeichner den Namen selbst gegeben | erst nach deiner Freigabe |
+| Nicht signiert | Bei Mods üblich. Über die Herkunft ist nichts bekannt | erst nach deiner Freigabe |
+| Signatur nicht prüfbar | Der Grund steht dabei | erst nach deiner Freigabe |
+
+Die Freigabe erteilst du im lokalen Katalog mit **Trotzdem verwenden**. Sie gilt nur für genau diese Datei. Dateien aus einem Katalog früherer Versionen prüft die App beim ersten Öffnen der Seite nach. Bereits installierte Dateien bleiben, und das Original des Spiels darf immer zurück, gleich was die Prüfung ergibt.
+
+Grenzen der Prüfung:
+
+- Ob ein Zertifikat später widerrufen wurde, prüft die App nicht. Dafür wäre eine Netzabfrage nötig. Nur die beiden bekannten gestohlenen Zertifikate sind fest gesperrt.
+- Anerkannt werden nur die drei Stammzertifikate, auf die NVIDIAs bisherige Signaturen zurückgehen. Wechselt NVIDIA die Zertifizierungsstelle, meldet die App „nicht prüfbar“, bis sie aktualisiert ist.
+- Ein abgelaufenes Zertifikat stört nicht, wenn ein Zeitstempel belegt, dass die Unterschrift vorher entstand.
+- Eine gültige Signatur sagt nichts darüber, ob das Spiel mit der Version funktioniert.
+
+### Streamline
+
+Manche Spiele binden DLSS über NVIDIA Streamline ein. Das sind die Dateien `sl.interposer.dll`, `sl.common.dll` und weitere `sl.*.dll`. Sie gehören zusammen, deshalb wechselt die App immer alle Dateien eines Ordners gemeinsam auf eine Version. **NVIDIA-Versionen abrufen** liest auch die Streamline-Versionen, **Streamline laden** holt nur die benötigten Dateien aus NVIDIAs Archiv.
+
+**Nicht jedes Spiel startet mit einer anderen Version.** Startet es nicht, wieder **Original des Spiels** wählen und das Profil aktivieren.
+
+Die App lehnt einen Wechsel ab, wenn
+
+- `sl.interposer.dll` oder `sl.common.dll` im Ordner fehlt,
+- im Ordner weitere `sl.*.dll` liegen, die NVIDIA nicht oder nicht mehr veröffentlicht,
+- das Spiel Streamline 1 nutzt oder die Hauptversion nicht passt,
+- die neue Version älter ist als die des Spiels,
+- das Spiel Streamline vor 2.3 mit Reflex nutzt und `sl.pcl.dll` fehlt,
+- eine Datei nicht von NVIDIA signiert ist. Eine Freigabe gibt es hier nicht.
+
+Grundlage sind die [Hinweise und das Änderungsprotokoll von NVIDIA](https://github.com/NVIDIA-RTX/Streamline). NVIDIA sagt nicht zu, dass sich Streamline in fertigen Spielen von Hand austauschen lässt.
+
+### Native Linux-Spiele
+
+Native Spiele nutzen `libnvidia-ngx-dlss.so`, `libnvidia-ngx-dlssd.so` und `libnvidia-ngx-dlssg.so`, mit der Version am Ende des Dateinamens. NVIDIA [beschreibt den Austausch](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/620/gaming.html) so: Die neue Datei kommt neben die alte, das Spiel lädt die neueste. Genau das macht die App. Vorhandene Dateien und Verknüpfungen ändert sie nicht. **Original des Spiels** entfernt die hinzugefügte Datei wieder.
+
+- Nur neuere Versionen als die des Spiels sind möglich, eine ältere würde nicht geladen.
+- Die App prüft Aufbau, Name und Version. NVIDIA schützt diese Dateien mit einem eigenen Verfahren und hat keine Prüfung dafür veröffentlicht. Im Katalog steht deshalb „nicht prüfbar“, und du gibst die Datei selbst frei. Auch nach dem Laden von NVIDIAs GitHub-Seite.
+- Dateien ohne NVIDIAs Signaturabschnitt nimmt die App nicht an, weil Spiele sie nicht laden. Das betrifft zum Beispiel Version 310.6.0.
+- Entfernt ein Spielupdate die alte Bibliothek, lässt die App die hinzugefügte liegen, damit dem Spiel nichts fehlt.
+- Ob die neue Version läuft, zeigt die Startoption `__NGX_SHOW_INDICATOR=1024 %command%`. Sie blendet laut NVIDIA Version und Modus im Spiel ein.
+
+`nvngx_dlssnr.dll` für DLSS Neural Rendering zeigt die App nur mit Version an. NVIDIA nennt bisher kein Spiel, das die Technik nutzt, und veröffentlicht die Datei nicht zum Austausch.
 
 ### Spielordner bestätigen
 
@@ -65,7 +115,7 @@ Frühere Versionen haben bei manchen Launchern den Programmordner, zum Beispiel 
 
 ## Profile aktivieren
 
-Beim Aktivieren schreibt der Manager zuerst ein Protokoll und Sicherungen, tauscht dann jede Datei einzeln und prüft jeden Schritt. Bisher unbekannte Originale kommen in den lokalen Katalog. Erst wenn alle Dateien passen, gilt das Profil als aktiv. Scheitert ein Schritt, nimmt die App den Wechsel zurück und das bisherige Profil bleibt aktiv.
+Beim Aktivieren schreibt der Manager zuerst ein Protokoll und Sicherungen, tauscht dann jede Datei einzeln und prüft jeden Schritt. Bisher unbekannte Originale kommen in den lokalen Katalog, außer ihre Signatur ist beschädigt. Die Sicherung enthält sie in jedem Fall. Erst wenn alle Dateien passen, gilt das Profil als aktiv. Scheitert ein Schritt, nimmt die App den Wechsel zurück und das bisherige Profil bleibt aktiv.
 
 Dateien ohne festgelegte Version gehen auf das Original des Spiels zurück. Ein Profil ohne DLL-Auswahl stellt also alle vom Manager getauschten Dateien wieder her. Nach einem Spielupdate gilt die neue Datei als Original. Von Hand oder durch andere Programme getauschte Dateien kennt der Manager nicht und behandelt sie ebenfalls als Original. Eine Grenze bleibt: Bringt ein Spielupdate genau die Version mit, die gerade eingetauscht ist, sehen beide Fälle auf der Festplatte gleich aus. Der Manager hält dann die ältere Datei weiter für das Original. Im Zweifel die Spieldateien im Launcher prüfen lassen.
 
@@ -101,6 +151,7 @@ Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-sen
 | Steam hat ein Update nur vorgemerkt | Start mit Profil, festgelegte DLLs werden wie immer geprüft |
 | DLL-Wechsel läuft gerade | wartet bis zu drei Sekunden, dann angehalten |
 | Früherer DLL-Wechsel unterbrochen | angehalten, unter **Sicherungen** abschließen |
+| Protokoll einer Sicherung für dieses Spiel nicht lesbar | angehalten, unter **Sicherungen** ansehen und freigeben |
 | Startoption unvollständig oder Spielprogramm nicht gefunden | angehalten |
 
 **Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Bei Steam als Flatpak liegt der Datenordner an anderer Stelle, der Starter findet dort keine Profile und meldet das. Außerdem muss die ausführbare Datei in der Sandbox sichtbar und lauffähig sein. Die statische Vorschau ist dort oft einfacher.
@@ -161,7 +212,7 @@ Video FG, lsfg-vk, Smooth Motion und TrueHDR sind Vulkan-Layer und hängen nicht
 - TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` starten unter **System** mit **TrueHDR testen** und **VFG testen**. Ist ein Programm nicht installiert, ist der Knopf grau und der Grund steht darunter. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.
 - Keine Mods oder DLL-Wechsel bei geschützten Spielen. Die Suche nach Anti-Cheat-Dateien und die Prüfung laufender Prozesse sind unvollständig, insbesondere bei getrennten Prefixes und Sandboxes. Fehlende Treffer sind keine Freigabe.
 - Ein Spiel gilt als geschützt, wenn bekannte Dateien oder Ordner eines Anti-Cheats gefunden werden oder das Steam-Spiel in der eingebauten Liste von [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet) mit einem Anti-Cheat steht. Die Liste ist eine Momentaufnahme und unvollständig. VAC und FairFight prüfen anders und führen nur zu einem Hinweis. Auch dort keine veränderten Dateien online verwenden.
-- Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften DLSS-Dateien und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt.
+- Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften `nvngx`-DLLs und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt.
 - Unlocks gehören zur Grafikkarte und nicht zum Spielprofil. Sie stehen auf der eigenen Seite [Unlocks](#unlocks). Die App erkennt sie und schreibt auf Wunsch ein Skript zum Einrichten oder Zurücknehmen. Ausführen musst du es selbst im Terminal.
 
 ## Unlocks
@@ -250,5 +301,7 @@ Nach einem Abbruch **Sicherungen** öffnen. Ein unterbrochener Vorgang ist gelb 
 
 - **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien. Während Steam die Dateien des Spiels ändert, wartet die Wiederherstellung. Ein nur vorgemerktes Update stört sie nicht.
 - **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel deinstalliert wurde. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
+
+Ist das Protokoll einer Sicherung nicht lesbar, steht sie ganz oben mit Ordner und Grund. Die App kann dann nicht wissen, ob ein Wechsel offen ist. Nennt der lesbare Rest noch das Spiel, sind dessen Start über den Profilstarter und weitere Wechsel gesperrt. Zuerst die Spieldateien im Launcher prüfen lassen, dann **Spiel freigeben** wählen. Die App merkt sich die Freigabe in einer zusätzlichen Datei. Protokoll und Sicherungskopien bleiben unverändert. Ist das Spiel nicht mehr zu erkennen, bleibt es beim Hinweis.
 
 Steht ein Vorgang auf „Durch spätere Wechsel erledigt“, ist die Datei danach zum Original zurückgekehrt oder durch ein Spielupdate ersetzt worden. Er lässt sich nicht mehr zurücknehmen, damit keine neuere Spieldatei überschrieben wird. Steht ein Vorgang auf „Vorbereitung“, endete er vor dem ersten Wechsel. Die Spieldateien sind dann unverändert, es ist nichts zu tun.

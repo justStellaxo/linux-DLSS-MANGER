@@ -2,7 +2,7 @@
 
 Native Rust-Desktop-App für DLSS-Versionen, Spielprofile, Messreihen und NVIDIA-Diagnose. Ziel für Version 1 ist der **23. Januar 2027**. Der aktuelle Stand ist eine **Alpha**. Tests mit einer echten NVIDIA-Karte und einem laufenden Proton-Spiel stehen noch aus.
 
-![Übersicht auf einem virtuellen Wayland-Desktop mit zwei Beispielordnern](docs/uebersicht.png)
+![Übersicht mit erfundenen Beispielspielen auf einem virtuellen Wayland-Desktop](docs/uebersicht.png)
 
 ## Start
 

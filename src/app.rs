@@ -1,6 +1,18 @@
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::path::PathBuf;
 
+use crate::{
+    library::{self, Game, Inventory},
+    storage,
+    system::{self, System},
+};
+use std::sync::mpsc::{self, Receiver, Sender};
+enum Event {
+    Library(Vec<Game>),
+    System(System),
+    Scan(PathBuf, Inventory),
+    Info(String),
+}
 const PAGES: [&str; 7] = [
     "Übersicht",
     "Spiele",
@@ -13,13 +25,37 @@ const PAGES: [&str; 7] = [
 const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
     root: PathBuf,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    games: Vec<Game>,
+    game: Option<Game>,
+    manual: Vec<PathBuf>,
+    query: String,
+    inventory: Option<Inventory>,
+    system: Option<System>,
+    message: String,
+    started: bool,
+    loading: bool,
     page: usize,
     smoke: bool,
 }
 impl Manager {
     pub fn new(root: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let manual = storage::load(&root.join("folders.json")).unwrap_or_default();
         Self {
             root,
+            tx,
+            rx,
+            manual,
+            games: vec![],
+            game: None,
+            inventory: None,
+            system: None,
+            query: String::new(),
+            message: String::new(),
+            started: false,
+            loading: false,
             page: 0,
             smoke: std::env::args_os()
                 .nth(1)
@@ -27,6 +63,25 @@ impl Manager {
         }
     }
     fn draw(&mut self, ui: &mut Ui) {
+        if !self.started && !cfg!(test) && !self.smoke {
+            self.refresh(ui);
+            self.started = true
+        }
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::System(s) => self.system = Some(s),
+                Event::Library(list) => {
+                    self.loading = false;
+                    self.games = list;
+                }
+                Event::Scan(path, inv) => {
+                    if self.game.as_ref().is_some_and(|g| g.root == path) {
+                        self.inventory = Some(inv)
+                    }
+                }
+                Event::Info(text) => self.message = text,
+            }
+        }
         egui::Panel::left("sidebar")
             .exact_size(196.)
             .resizable(false)
@@ -69,13 +124,34 @@ impl Manager {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
                 ui.label(RichText::new(PAGES[self.page]).strong().size(27.));
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(game) = &self.game {
+                        ui.colored_label(GREEN, &game.name);
+                        ui.weak(&game.launcher);
+                    }
+                    if self.loading || self.game.is_some() && self.inventory.is_none() {
+                        ui.spinner();
+                    }
+                    if !self.message.is_empty() {
+                        ui.label(&self.message);
+                        if ui.small_button("×").clicked() {
+                            self.message.clear()
+                        }
+                    }
+                });
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt(self.page)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label("Lokaler Datenspeicher");
-                        ui.monospace(self.root.display().to_string());
+                        match self.page {
+                            0 => self.overview(ui),
+                            1 => self.library_page(ui),
+                            5 => self.system_page(ui),
+                            _ => {
+                                ui.weak("Noch in Entwicklung");
+                            }
+                        }
                     });
             });
     }
@@ -103,5 +179,284 @@ fn renders_every_page() {
         let mut result = ctx.run_ui(Default::default(), |ui| app.draw(ui));
         result.textures_delta.clear();
         assert!(!result.shapes.is_empty());
+    }
+}
+
+fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(28, 33, 38))
+        .corner_radius(10)
+        .inner_margin(16)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+}
+impl Manager {
+    fn work(&self, ui: &Ui, job: impl FnOnce() -> Event + Send + 'static) {
+        let ctx = ui.ctx().clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+    fn refresh(&mut self, ui: &Ui) {
+        let paths = self.manual.clone();
+        self.loading = true;
+        self.work(ui, move || Event::Library(library::discover(paths)));
+        self.work(ui, || Event::System(system::detect()));
+    }
+    fn select(&mut self, ui: &Ui, game: Game) {
+        self.inventory = None;
+        let dir = game.root.clone();
+        self.game = Some(game);
+        self.message.clear();
+        self.work(ui, move || {
+            Event::Scan(dir.clone(), library::inventory(&dir))
+        });
+    }
+    fn add(&mut self, ui: &Ui) {
+        if let Some(path) = rfd::FileDialog::new()
+            .pick_folder()
+            .and_then(|p| p.canonicalize().ok())
+            && path.parent().is_some()
+        {
+            if !self.manual.contains(&path) {
+                self.manual.push(path.clone())
+            }
+            if let Err(e) = storage::save(&self.root.join("folders.json"), &self.manual) {
+                self.message = e.to_string();
+                return;
+            }
+            self.select(ui, Game::folder(path));
+            self.page = 1;
+            self.refresh(ui);
+        }
+    }
+    fn overview(&mut self, ui: &mut Ui) {
+        ui.columns(3, |cols| {
+            let metrics = [
+                ("Installationen", self.games.len().to_string(), 1),
+                (
+                    "Grafikgeräte",
+                    self.system
+                        .as_ref()
+                        .map_or("…".into(), |s| s.gpu.len().to_string()),
+                    5,
+                ),
+                (
+                    "DLSS-Dateien im Spiel",
+                    self.inventory
+                        .as_ref()
+                        .map_or("–".into(), |s| s.dlls.len().to_string()),
+                    2,
+                ),
+            ];
+            for (col, (title, count, next)) in cols.iter_mut().zip(metrics) {
+                card(col, |ui| {
+                    ui.label(RichText::new(count).color(GREEN).size(34.).strong());
+                    if ui.link(title).clicked() {
+                        self.page = next
+                    }
+                });
+            }
+        });
+        card(ui, |ui| {
+            ui.heading("Spielebibliothek");
+            ui.label("Wähle ein installiertes Spiel oder füge seinen Ordner hinzu. Der erste Scan liest nur die Dateien.");
+            ui.horizontal(|ui| {
+                if ui.button("Bibliothek öffnen").clicked() {
+                    self.page = 1;
+                }
+                if ui.button("+  Spielordner").clicked() {
+                    self.add(ui)
+                }
+                if ui
+                    .add_enabled(!self.loading, egui::Button::new("Aktualisieren"))
+                    .clicked()
+                {
+                    self.refresh(ui)
+                }
+            });
+        });
+        card(ui, |ui| {
+            ui.heading("Grafiksystem");
+            if let Some(s) = &self.system {
+                if s.gpu.is_empty() {
+                    ui.label(
+                        "Kein PCI-Grafikgerät sichtbar. Lokale Dateien und Profile sind verfügbar.",
+                    );
+                }
+                for (_, label) in &s.gpu {
+                    ui.label(label);
+                }
+                if !s.smi.is_empty() {
+                    ui.monospace(&s.smi);
+                }
+            } else {
+                ui.spinner();
+            }
+            if ui.link("Zur Treiberdiagnose").clicked() {
+                self.page = 5
+            }
+        });
+        ui.weak(format!("Lokale Daten · {}", self.root.display()));
+    }
+    fn library_page(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Name oder Launcher"));
+            if ui.button("+  Ordner").clicked() {
+                self.add(ui)
+            }
+            if ui
+                .add_enabled(!self.loading, egui::Button::new("Neu suchen"))
+                .clicked()
+            {
+                self.refresh(ui)
+            }
+        });
+        let q = self.query.to_lowercase();
+        let mut picked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("library")
+            .max_height(225.)
+            .show(ui, |ui| {
+                for g in &self.games {
+                    if !format!("{} {}", g.name, g.launcher)
+                        .to_lowercase()
+                        .contains(&q)
+                    {
+                        continue;
+                    }
+                    let selected = self.game.as_ref().is_some_and(|a| a.root == g.root);
+                    if ui
+                        .selectable_label(selected, format!("{}    ·    {}", g.name, g.launcher))
+                        .on_hover_text(g.root.display().to_string())
+                        .clicked()
+                    {
+                        picked = Some(g.clone());
+                    }
+                }
+            });
+        if let Some(g) = picked {
+            self.select(ui, g)
+        }
+        if self.games.is_empty() && !self.loading {
+            ui.label("Keine Installationen gefunden. Füge einen Spielordner hinzu.");
+        }
+        if let Some(g) = self.game.clone() {
+            card(ui, |ui| {
+                ui.heading(&g.name);
+                ui.monospace(g.root.display().to_string());
+                if let Some(id) = g.steam {
+                    ui.label(format!(
+                        "Steam {id}   ·   Build {}   ·   {}",
+                        g.build.unwrap_or_default(),
+                        g.runner
+                    ));
+                }
+                if let Some(dir) = &g.prefix {
+                    ui.weak(format!("Prefix · {}", dir.display()));
+                }
+                if let Some(i) = &self.inventory {
+                    if i.incomplete || !i.protected.is_empty() {
+                        ui.colored_label(Color32::LIGHT_RED,format!("Dateiwechsel gesperrt · Unvollständige Prüfung oder Schutzmerkmale {}",i.protected.join(", ")));
+                    }
+                    if i.dlls.is_empty() {
+                        ui.label("Keine DLSS-DLLs gefunden.");
+                    }
+                    for p in &i.dlls {
+                        ui.monospace(p.strip_prefix(&g.root).unwrap_or(p).display().to_string());
+                    }
+                    if !i.mods.is_empty() {
+                        ui.label(format!("Weitere Komponenten · {}", i.mods.join(", ")));
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Versionen wählen").clicked() {
+                        self.page = 2
+                    }
+                    if ui.button("Profil bearbeiten").clicked() {
+                        self.page = 3
+                    }
+                    if ui.button("Neu prüfen").clicked() {
+                        self.select(ui, g.clone())
+                    }
+                    if self.manual.contains(&g.root)
+                        && ui.button("Ordner aus Liste lösen").clicked()
+                    {
+                        self.manual.retain(|p| p != &g.root);
+                        if let Err(e) = storage::save(&self.root.join("folders.json"), &self.manual)
+                        {
+                            self.message = e.to_string()
+                        }
+                        self.game = None;
+                        self.inventory = None;
+                        self.refresh(ui)
+                    }
+                });
+            });
+        }
+    }
+    fn system_page(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Erneut prüfen").clicked() {
+                self.refresh(ui);
+            }
+            for tool in ["nvhdr", "nvvfg"] {
+                if ui
+                    .add_enabled(
+                        system::installed(tool),
+                        egui::Button::new(format!("{tool} doctor")),
+                    )
+                    .on_hover_text("Startet den externen Funktionstest. VFG erzeugt ein Testbild.")
+                    .clicked()
+                {
+                    self.work(ui, move || {
+                        let result = system::run(tool, &["doctor"]);
+                        Event::Info(if result.is_empty() {
+                            format!("{tool} · kein erfolgreiches Ergebnis")
+                        } else {
+                            result
+                        })
+                    });
+                }
+            }
+        });
+        let Some(s) = &self.system else {
+            ui.spinner();
+            return;
+        };
+        for (title, details) in [
+            (
+                "PCI-Geräte",
+                s.gpu
+                    .iter()
+                    .map(|g| g.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            ("NVIDIA Management Library", s.smi.clone()),
+            ("Kernelmodule und Parameter", s.modules.join("\n")),
+            ("Vulkan · alle sichtbaren Geräte", s.vulkan.clone()),
+            ("Layer-Manifeste", s.layers.join("  ·  ")),
+            (
+                "Sitzung und Werkzeuge",
+                format!("{}   ·   {}", s.session, s.tools.join(", ")),
+            ),
+        ] {
+            card(ui, |ui| {
+                ui.strong(title);
+                if details.is_empty() {
+                    ui.weak("Kein Nachweis verfügbar");
+                } else {
+                    ui.monospace(details);
+                }
+            });
+        }
+        ui.weak(
+            "Ein installiertes Werkzeug oder ein Parameter belegt keine aktive Funktion im Spiel.",
+        );
     }
 }

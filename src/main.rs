@@ -1,5 +1,7 @@
 mod app;
+mod library;
 mod storage;
+mod system;
 
 fn main() -> eframe::Result {
     let path = storage::directory().unwrap_or_else(|e| {

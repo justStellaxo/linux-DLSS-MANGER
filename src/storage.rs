@@ -1,6 +1,15 @@
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
+/// An acquired file lock. Closing the file is not enough to release it: a program that another
+/// thread is just starting holds a copy of the descriptor until its `exec`.
+pub struct Lock(pub std::fs::File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub fn directory() -> Result<PathBuf> {
     let dirs = directories::BaseDirs::new().context("Kein Benutzerverzeichnis verfügbar")?;
     let root = dirs.data_local_dir().join("dlss-manager");

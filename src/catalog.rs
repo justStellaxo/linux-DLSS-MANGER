@@ -395,7 +395,13 @@ mod download {
         let url = serve(parts, Duration::from_millis(100));
         thread::scope(|s| {
             s.spawn(|| {
-                thread::sleep(Duration::from_millis(400));
+                // Once data has arrived. A cancel before the start would have no effect.
+                for _ in 0..1000 {
+                    if p.get().is_some_and(|(done, _)| done > 0) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5))
+                }
                 p.cancel()
             });
             let e = get(&url, 2000, 3000, &p).unwrap_err();

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -44,10 +44,20 @@ impl Run {
         assert!(self.message.contains(reason), "{}", self.message);
     }
 }
+/// Written by a separate process. A descriptor open for writing here could be copied into a program
+/// that another test is starting, and the script would then be "busy" when it is needed.
 fn tool(dir: &Path, name: &str, script: &str) {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let status = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(dir.join(name))
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 fn setup(active: Value) -> Setup {
     let tmp = tempfile::tempdir().unwrap();

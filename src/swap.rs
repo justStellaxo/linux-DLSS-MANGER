@@ -205,12 +205,12 @@ fn lock_file(data: &Path) -> Result<fs::File> {
         .open(data.join("operation.lock"))?)
 }
 /// Held while files, journals or the active profile change.
-pub struct Guard(#[allow(dead_code)] fs::File);
+pub type Guard = storage::Lock;
 pub fn lock(data: &Path) -> Result<Guard> {
     let f = lock_file(data)?;
     f.try_lock()
         .context("Eine andere Änderung oder ein Spielstart läuft gerade. Kurz warten.")?;
-    Ok(Guard(f))
+    Ok(storage::Lock(f))
 }
 /// For the profile launcher. Waits briefly for a running swap; released by `exec`.
 pub fn start_lock(data: &Path, wait: Duration) -> Result<Option<Guard>> {
@@ -230,7 +230,38 @@ pub fn start_lock(data: &Path, wait: Duration) -> Result<Option<Guard>> {
             }
         }
     }
-    Ok(Some(Guard(f)))
+    Ok(Some(storage::Lock(f)))
+}
+/// A child of this process before its `exec`. It still holds copies of our own open files.
+fn starting(proc: &Path) -> bool {
+    let parent = || {
+        let stat = fs::read_to_string(proc.join("stat")).ok()?;
+        // "12 (name) S 11 ...", the name may contain anything.
+        let (_, rest) = stat.rsplit_once(')')?;
+        rest.split_whitespace().nth(1)?.parse::<u32>().ok()
+    };
+    parent() == Some(std::process::id())
+        && fs::read_link(proc.join("exe"))
+            .is_ok_and(|exe| fs::read_link("/proc/self/exe").is_ok_and(|own| own == exe))
+}
+fn uses(proc: &Path, game: &Path) -> bool {
+    let inside = |link: PathBuf| fs::read_link(link).is_ok_and(|p| p.starts_with(game));
+    inside(proc.join("cwd")) || inside(proc.join("exe")) || entries(&proc.join("fd")).any(inside)
+}
+/// Gives a starting child time to reach its `exec`, then it counts by what it really holds.
+fn in_use(proc: &Path, game: &Path) -> bool {
+    let start = Instant::now();
+    loop {
+        // Asked before `uses`, otherwise an `exec` in between could be missed.
+        let wait = starting(proc) && start.elapsed() < Duration::from_secs(1);
+        if !uses(proc, game) {
+            return false;
+        }
+        if !wait {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1))
+    }
 }
 /// Fails while the game or another program uses files in the game folder.
 fn idle(data: &Path, game: &Path) -> Result<()> {
@@ -252,12 +283,7 @@ fn idle(data: &Path, game: &Path) -> Result<()> {
         {
             continue;
         }
-        if ["cwd", "exe"]
-            .iter()
-            .any(|k| fs::read_link(proc.join(k)).is_ok_and(|p| p.starts_with(game)))
-            || entries(&proc.join("fd"))
-                .any(|fd| fs::read_link(fd).is_ok_and(|p| p.starts_with(game)))
-        {
+        if in_use(&proc, game) {
             let name = fs::read_to_string(proc.join("comm")).unwrap_or_default();
             bail!(
                 "Der Spielordner wird verwendet ({}). Spiel und offene Dateien schließen.",

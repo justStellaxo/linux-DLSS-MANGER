@@ -174,6 +174,7 @@ impl Book {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        let _lock = storage::Lock(lock);
         let mut b = Self::open(data, root)?;
         let before: Vec<_> = b.damaged.keys().cloned().collect();
         edit(&mut b)?;

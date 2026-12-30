@@ -473,6 +473,88 @@ fn open_file_in_the_game_folder_blocks() {
     drop(file);
     t.apply(&t.changes).unwrap();
 }
+/// Runs `check` while other threads start programs. Until its `exec`, such a child holds copies
+/// of all files that are open here.
+fn while_programs_start(mut check: impl FnMut(usize)) {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                while !stop.load(relaxed) {
+                    std::process::Command::new("true").status().unwrap();
+                }
+            });
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let start = Instant::now();
+            let mut n = 0;
+            while start.elapsed() < Duration::from_secs(1) {
+                check(n);
+                n += 1
+            }
+        }));
+        stop.store(true, relaxed);
+        if let Err(e) = result {
+            std::panic::resume_unwind(e)
+        }
+    })
+}
+#[test]
+fn starting_programs_do_not_keep_locks() {
+    let t = setup();
+    while_programs_start(|n| {
+        let held = lock(&t.data).unwrap_or_else(|e| panic!("Durchlauf {n}: {e:#}"));
+        assert!(lock(&t.data).is_err());
+        drop(held);
+        let shared =
+            start_lock(&t.data, Duration::ZERO).unwrap_or_else(|e| panic!("Durchlauf {n}: {e:#}"));
+        assert!(lock(&t.data).is_err());
+        drop(shared);
+    });
+}
+#[test]
+fn starting_programs_do_not_count_as_users_of_the_game() {
+    use std::{
+        io::Read,
+        os::unix::{net::UnixStream, process::CommandExt},
+        process::Command,
+    };
+    let t = setup();
+    let file = fs::File::open(&t.changes[0].path).unwrap();
+    let (mut forked, tell) = UnixStream::pair().unwrap();
+    let mut cmd = Command::new("true");
+    // SAFETY: only reads its id, writes to a socket and sleeps, all allowed between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            (&tell).write_all(&std::process::id().to_ne_bytes())?;
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        });
+    }
+    std::thread::scope(|s| {
+        let program = s.spawn(move || cmd.status().unwrap());
+        let mut id = [0; 4];
+        forked.read_exact(&mut id).unwrap();
+        let proc = Path::new("/proc").join(u32::from_ne_bytes(id).to_string());
+        // Closed here, but the child still has its copy.
+        drop(file);
+        assert!(starting(&proc) && uses(&proc, &t.game));
+        assert!(!in_use(&proc, &t.game));
+        program.join().unwrap();
+    });
+    // A program that runs in the game folder counts, also when this process started it.
+    let mut program = Command::new("sleep")
+        .arg("20")
+        .current_dir(&t.game)
+        .spawn()
+        .unwrap();
+    let result = idle(&t.data, &t.game);
+    program.kill().unwrap();
+    program.wait().unwrap();
+    let e = result.unwrap_err().to_string();
+    assert!(e.contains("wird verwendet (sleep)"), "{e}");
+}
 #[test]
 fn reads_alpha1_journals() {
     let s: Snapshot = serde_json::from_str(

@@ -279,6 +279,23 @@ impl Manager {
                     missing.push(cmd.to_string());
                 }
             }
+            let cards = s.rtx();
+            if !cards.is_empty() {
+                let need = match p.fg {
+                    2 if p.multiplier > 2 || p.dynamic => 50,
+                    2 | 3 => 40,
+                    _ => 0,
+                };
+                if !cards.iter().any(|g| *g >= need) {
+                    ui.colored_label(
+                        Color32::YELLOW,
+                        format!("Für diesen Standardpfad ist mindestens RTX {need} vorgesehen."),
+                    );
+                }
+                if matches!(p.fg, 8 | 9) && !cards.contains(&30) {
+                    ui.colored_label(Color32::YELLOW, "Keine passende Ampere-Karte nachgewiesen.");
+                }
+            }
             let layers = s.layers.join(" ").to_ascii_lowercase();
             for (on, key) in [
                 (p.fg == 3, "nv_present"),
@@ -347,13 +364,11 @@ impl Manager {
                     .button("In Steam starten")
                     .on_hover_text("Steam verwendet die dort gespeicherten Startoptionen")
                     .clicked()
-                {
-                    if let Err(e) = Command::new("steam")
+                    && let Err(e) = Command::new("steam")
                         .args(["-applaunch", &id.to_string()])
                         .spawn()
-                    {
-                        self.message = e.to_string()
-                    }
+                {
+                    self.message = e.to_string()
                 }
             } else {
                 ui.weak("Für andere Launcher die Startoptionen in deren Umgebung übernehmen. Direktstart verwendet bei EXE-Dateien umu-run.");

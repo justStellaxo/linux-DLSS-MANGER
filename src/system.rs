@@ -129,7 +129,11 @@ pub fn detect() -> System {
         ] {
             let p = dir.join("parameters").join(key);
             if p.exists() {
-                s.modules.push(format!("{key} = {}", read(p)))
+                let val = read(p);
+                s.modules.push(format!(
+                    "{m} · {key} = {}",
+                    if val.is_empty() { "unbekannt" } else { &val }
+                ))
             }
         }
     }
@@ -169,36 +173,9 @@ pub fn detect() -> System {
             "--format=csv,noheader",
         ],
     );
-    let summary = run("vulkaninfo", &["--summary"]);
-    let details = run("vulkaninfo", &["--show-formats"]);
-    s.vulkan = summary
-        .lines()
-        .filter(|l| {
-            [
-                "deviceName",
-                "driverName",
-                "driverInfo",
-                "driverID",
-                "GPU",
-                "deviceUUID",
-            ]
-            .iter()
-            .any(|key| l.contains(key))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    for key in [
-        "VK_NV_low_latency",
-        "VK_NV_low_latency2",
-        "VK_KHR_opacity_micromap",
-        "VK_NV_ray_tracing_invocation_reorder",
-        "VK_EXT_present_timing",
-        "VK_EXT_hdr_metadata",
-        "VK_EXT_swapchain_colorspace",
-    ] {
-        if details.split_whitespace().any(|w| w == key) {
-            s.vulkan.push_str(&format!("\n{key}"))
-        }
+    s.vulkan = graphics_summary(&run("vulkaninfo", &[]));
+    if s.vulkan.is_empty() {
+        s.vulkan = graphics_summary(&run("vulkaninfo", &["--summary"]));
     }
     let mut roots = vec![
         "/usr/share".into(),
@@ -246,4 +223,127 @@ fn bound_module_beats_installed_driver() {
         ),
         "Fehler"
     );
+}
+
+fn graphics_summary(details: &str) -> String {
+    let mut result = Vec::new();
+    for line in details.lines().map(str::trim) {
+        let Some(key) = line.split_whitespace().next() else {
+            continue;
+        };
+        if key.starts_with("GPU")
+            && key.ends_with(':')
+            && key[3..key.len() - 1].bytes().all(|c| c.is_ascii_digit())
+        {
+            result.push(key.to_string());
+        }
+        if matches!(
+            key,
+            "deviceName"
+                | "driverName"
+                | "driverInfo"
+                | "driverID"
+                | "pciDomain"
+                | "pciBus"
+                | "pciDevice"
+                | "pciFunction"
+                | "apiVersion"
+        ) && line.contains('=')
+        {
+            result.push(line.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        if matches!(
+            key,
+            "VK_NV_low_latency"
+                | "VK_NV_low_latency2"
+                | "VK_KHR_opacity_micromap"
+                | "VK_NV_ray_tracing_invocation_reorder"
+                | "VK_EXT_present_timing"
+                | "VK_EXT_hdr_metadata"
+                | "VK_EXT_swapchain_colorspace"
+                | "VK_NVX_binary_import"
+        ) {
+            result.push(key.to_owned());
+        }
+    }
+    result.join("\n")
+}
+impl System {
+    pub fn rtx(&self) -> Vec<u8> {
+        let mut rtx = Vec::new();
+        for row in self.smi.lines().chain(self.vulkan.lines()) {
+            if let Some((_, tail)) = row.split_once("GeForce RTX ")
+                && let Some(series) = tail.get(..2).and_then(|s| s.parse::<u8>().ok())
+                && [20, 30, 40, 50].contains(&series)
+            {
+                rtx.push(series)
+            }
+        }
+        rtx.sort();
+        rtx.dedup();
+        rtx
+    }
+    pub fn advice(&self) -> Vec<String> {
+        let mut result = vec![];
+        for generation in self.rtx() {
+            let (gaming, tensor) = match generation {
+                20 => (
+                    "SR mit K testen. FG-Mods für Turing sind experimentell.",
+                    "FP16 · kein natives BF16",
+                ),
+                30 => (
+                    "SR mit K testen. VFG oder experimentelle Ampere-Mods prüfen.",
+                    "FP16, BF16, TF32 · gpu_unlock je PCI-Gerät prüfen",
+                ),
+                40 => (
+                    "DLSS FG 2× bei Spielunterstützung oder Smooth Motion. MFG per Mod ist experimentell.",
+                    "FP16, BF16, TF32 · gpu_unlock experimentell",
+                ),
+                _ => (
+                    "DLSS MFG bis 6× bei passender Integration. Dynamisches MFG unter Proton prüfen.",
+                    "Blackwell · kein belegter gpu_unlock-Support",
+                ),
+            };
+            result.push(format!("RTX {generation} · {gaming}\n{tensor}"));
+        }
+        if self.vulkan.contains("DRIVER_ID_MESA_NVK") || self.vulkan.contains("driverName = NVK") {
+            result.push(
+                "Mesa NVK erkannt · DLSS experimentell. Passenden GPU-Code in der Laufzeit prüfen."
+                    .into(),
+            )
+        }
+        if result.is_empty() {
+            result.push("Keine eindeutige RTX-Serie ermittelt. NVML und Vulkan prüfen.".into())
+        }
+        result
+    }
+    pub fn report(&self) -> String {
+        format!(
+            "Grafik\n{}\n{}\n\nTreiber und Parameter\n{}\n\nVulkan\n{}\n\nLayer\n{}\n\nWerkzeuge\n{}\n\nHinweise\n{}",
+            self.gpu
+                .iter()
+                .map(|g| g.1.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            self.smi,
+            self.modules.join("\n"),
+            self.vulkan,
+            self.layers.join("\n"),
+            self.tools.join(", "),
+            self.advice().join("\n")
+        )
+    }
+}
+#[test]
+fn separates_vulkan_devices() {
+    let s = System {
+        vulkan: graphics_summary(
+            "GPU0:\n deviceName = NVIDIA GeForce RTX 3080 Ti\n pciBus = 2\n driverName = NVK\n VK_EXT_present_timing : extension revision 1\nGPU1:\n deviceName = NVIDIA GeForce RTX 4090\n pciBus = 3\n deviceUUID = private",
+        ),
+        ..Default::default()
+    };
+    assert_eq!(s.rtx(), vec![30, 40]);
+    assert!(s.report().contains("Mesa NVK erkannt"));
+    assert!(!s.report().contains("private"));
+    assert!(s.vulkan.contains("pciBus = 3"));
 }

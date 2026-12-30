@@ -337,12 +337,14 @@ impl Manager {
                         "Kein PCI-Grafikgerät sichtbar. Lokale Dateien und Profile sind verfügbar.",
                     );
                 }
-                for (_, label) in &s.gpu {
-                    ui.label(label);
+                for hint in s.advice() {
+                    ui.label(hint);
                 }
-                if !s.smi.is_empty() {
-                    ui.monospace(&s.smi);
-                }
+                ui.weak(format!(
+                    "{}   ·   {} erkannte Vulkan-Layer",
+                    s.session,
+                    s.layers.len()
+                ));
             } else {
                 ui.spinner();
             }
@@ -499,7 +501,14 @@ impl Manager {
             ui.spinner();
             return;
         };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Diagnose kopieren").clicked() {
+                ui.ctx().copy_text(s.report());
+            }
+            ui.weak("Enthält lokale Hardware- und Treiberdaten");
+        });
         for (title, details) in [
+            ("Empfehlungen je Architektur", s.advice().join("\n")),
             (
                 "PCI-Geräte",
                 s.gpu

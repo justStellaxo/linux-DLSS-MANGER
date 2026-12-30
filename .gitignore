@@ -30,3 +30,6 @@ gui_mockups/
 Thumbs.db
 
 /target/
+
+/testdata/
+*.dll

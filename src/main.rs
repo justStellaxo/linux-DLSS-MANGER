@@ -8,12 +8,20 @@ mod swap;
 mod system;
 
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).is_some_and(|f| f == "--version") {
+        println!("DLSS Manager {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let path = storage::directory().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });
     let mut args = std::env::args_os().skip(1);
     if let Some(flag) = args.next() {
+        if flag == "--diagnose" {
+            println!("{}", system::detect().report());
+            return Ok(());
+        }
         if flag == "--run" {
             let key = args.next().unwrap_or_default();
             if let Err(e) = profile::launch(&path, &key.to_string_lossy(), args.collect()) {
@@ -22,12 +30,8 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
-        if flag == "--version" {
-            println!("DLSS Manager {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
         if flag != "--smoke-test" {
-            println!("dlss-manager [--smoke-test | --version | --run ID PROGRAMM …]");
+            println!("dlss-manager [--diagnose | --smoke-test | --version | --run ID PROGRAMM …]");
             return Ok(());
         }
     }

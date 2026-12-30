@@ -135,7 +135,23 @@ impl Manager {
             ui.label("Keine austauschbaren Dateien im Spiel gefunden.");
             return;
         }
+        if v.picks
+            .iter()
+            .any(|(path, sha)| !sha.is_empty() && !v.installed.iter().any(|(p, _)| p == path))
+        {
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                "Das gespeicherte Profil verweist auf fehlende Dateien.",
+            );
+            if ui.button("Verwaiste Auswahl entfernen").clicked() {
+                v.picks
+                    .retain(|p, _| v.installed.iter().any(|(k, _)| k == p));
+                v.ack = false;
+            }
+            return;
+        }
         let mut changes = Vec::new();
+        let mut unresolved = false;
         for (p, item) in &v.installed {
             ui.push_id(p, |ui| {
                 card(ui, |ui| {
@@ -148,6 +164,12 @@ impl Manager {
                     let before = match item {
                         Ok(i) => i,
                         Err(e) => {
+                            if v.picks.get(p).is_some_and(|s| !s.is_empty()) {
+                                unresolved = true;
+                                if ui.button("Auswahl entfernen").clicked() {
+                                    v.picks.remove(p);
+                                }
+                            }
                             ui.colored_label(Color32::LIGHT_RED, e);
                             return;
                         }
@@ -167,16 +189,41 @@ impl Manager {
                         .iter()
                         .find(|i| i.sha == *pick)
                         .map(|i| caption(i))
-                        .unwrap_or_else(|| "Unverändert".to_string());
+                        .unwrap_or_else(|| {
+                            if pick == &before.sha {
+                                "Installierte Version fixiert".into()
+                            } else if pick.is_empty() {
+                                "Unverändert".into()
+                            } else {
+                                "Version fehlt".into()
+                            }
+                        });
                     egui::ComboBox::from_id_salt("replacement")
                         .width(300.)
                         .selected_text(current)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(pick, String::new(), "Unverändert");
+                            if !candidates.iter().any(|i| i.sha == before.sha) {
+                                ui.selectable_value(
+                                    pick,
+                                    before.sha.clone(),
+                                    "Installierte Version fixieren",
+                                );
+                            }
                             for i in &candidates {
                                 ui.selectable_value(pick, i.sha.clone(), caption(i));
                             }
                         });
+                    if !pick.is_empty()
+                        && pick != &before.sha
+                        && !candidates.iter().any(|i| i.sha == *pick)
+                    {
+                        unresolved = true;
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            "Gewünschte Version zuerst herunterladen oder importieren.",
+                        );
+                    }
                     if previous != *pick {
                         v.ack = false
                     }
@@ -197,6 +244,16 @@ impl Manager {
             ui.colored_label(
                 Color32::LIGHT_RED,
                 "Schutzmerkmale oder unvollständiger Scan. Wechsel gesperrt.",
+            );
+            return;
+        }
+        if unresolved {
+            return;
+        }
+        if self.editor.draft.runtime != 0 && !changes.is_empty() {
+            ui.colored_label(
+                Color32::YELLOW,
+                "Vor dem Wechsel im Profil die Quelle auf lokale Spieldateien setzen.",
             );
             return;
         }

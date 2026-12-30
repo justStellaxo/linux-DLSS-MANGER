@@ -7,7 +7,8 @@
 | C | Dateipfad getestet | 8 lokale Tests und 2 gesonderte Integrationsprüfungen erfolgreich. Live-Katalog mit FG-Abruf und isolierter Tausch von SR, RR und FG 310.9.16 mit verändertem Testanhang, Update-Konflikt und Wiederaufnahme. Keine DLL ausgeführt. |
 | D | Profilstarter getestet | 13 lokale Modultests und ein Prozessstart mit kontrollierter Umgebung. Anti-Cheat-Marker verhinderten den zweiten Start. Steam, Proton und externe Layer auf Spielhardware bleiben offen. |
 | E | Messauswertung umgesetzt | 16 reguläre Tests bestanden. CSV-Berechnung und Auswahl stabiler Messreihen mit synthetischen Daten geprüft. FG, HDR und Tensor-Leistung auf echter Hardware bleiben offen. |
-| F–G | Offen | Entwicklung prüft Paket und Installation. |
+| F | In Prüfung | 17 reguläre Tests bestanden, Clippy mit Warnungen als Fehler sauber. Der isolierte DLL-Test bestätigt zusätzlich die Aufnahme der Originalversionen in den Katalog. Paket und Hardwareprüfung stehen noch aus. |
+| G | Offen | Entwicklung wartet mit der Freigabe auf Hardwarebelege. |
 
 ## Oberflächentest
 

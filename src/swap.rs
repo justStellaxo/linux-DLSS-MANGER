@@ -180,6 +180,7 @@ pub fn apply(data: &Path, game: &Path, changes: &[Change]) -> Result<String> {
     );
     let mut rows = Vec::new();
     let mut payloads = Vec::new();
+    let mut total_bytes = 0_u64;
     for change in changes {
         let p = &change.path;
         validate(game, p)?;
@@ -192,6 +193,11 @@ pub fn apply(data: &Path, game: &Path, changes: &[Change]) -> Result<String> {
         ensure!(
             !rows.iter().any(|r: &Row| game.join(&r.relative) == *p),
             "Doppeltes Ziel"
+        );
+        total_bytes += p.metadata()?.len() + change.after.path(data).metadata()?.len();
+        ensure!(
+            total_bytes <= 1024 * 1024 * 1024,
+            "Mehr als 1 GiB. Den Wechsel auf mehrere Gruppen aufteilen."
         );
         let (old, before) = catalog::read(p)?;
         let (new, after) = catalog::read(&change.after.path(data))?;
@@ -215,7 +221,16 @@ pub fn apply(data: &Path, game: &Path, changes: &[Change]) -> Result<String> {
     );
     fs::create_dir_all(&dir)?;
     for (i, (b, _)) in payloads.iter().enumerate() {
-        atomic(&dir.join(format!("{i}.bak")), b)?;
+        let backup = dir.join(format!("{i}.bak"));
+        atomic(&backup, b)?;
+        ensure!(
+            hash(&catalog::limited(fs::File::open(&backup)?)?) == rows[i].old,
+            "Sicherung konnte nicht verifiziert werden"
+        );
+        let before = &changes[i].before;
+        if !before.path(data).exists() {
+            catalog::put(data, before.kind, b, "Spielinstallation")?;
+        }
     }
     let mut s = Snapshot {
         game: game.into(),
@@ -285,6 +300,7 @@ fn real_dll_transaction() {
     assert!(apply(&data, &game, &[wrong]).is_err());
     apply(&data, &game, &changes).unwrap();
     let (dir, mut snapshot) = snapshots(&data).pop().unwrap();
+    assert_eq!(catalog::items(&data).len(), 6);
     fs::write(&changes[1].path, b"update").unwrap();
     assert!(restore(&data, &dir).is_err());
     check(&game, &changes[0].path, &changes[0].after.sha).unwrap();

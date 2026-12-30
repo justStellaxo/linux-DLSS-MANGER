@@ -3,6 +3,7 @@ mod app;
 mod bench;
 mod book;
 mod catalog;
+mod cli;
 mod confirm;
 mod evidence;
 mod launch;
@@ -31,6 +32,9 @@ fn main() -> eframe::Result {
         launch::run(storage::directory(), &key.to_string_lossy(), args.collect());
         std::process::exit(1)
     }
+    if let Some(code) = cli::run(std::env::args_os().skip(1)) {
+        std::process::exit(code)
+    }
     let path = storage::directory().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
@@ -41,8 +45,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         if flag != "--smoke-test" {
-            println!("dlss-manager [--diagnose | --smoke-test | --version | --run ID PROGRAMM …]");
-            return Ok(());
+            std::process::exit(cli::unknown(&flag))
         }
     }
     let options = eframe::NativeOptions {

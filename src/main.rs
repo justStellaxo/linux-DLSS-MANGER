@@ -3,6 +3,7 @@ mod app;
 mod bench;
 mod book;
 mod catalog;
+mod confirm;
 mod launch;
 mod library;
 mod notify;

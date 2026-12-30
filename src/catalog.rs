@@ -41,7 +41,6 @@ pub static DOWNLOAD: Progress = Progress {
     done: AtomicU64::new(0),
     total: AtomicU64::new(0),
 };
-#[allow(dead_code)]
 impl Progress {
     /// Received bytes and, if the server names it, the full size. `None` without a download.
     pub fn get(&self) -> Option<(u64, Option<u64>)> {

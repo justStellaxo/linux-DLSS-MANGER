@@ -9,17 +9,16 @@ use std::{
 };
 
 const LIMIT: usize = 500_000;
-const SHOWN: usize = 50;
+/// Most findings listed per kind.
+pub const SHOWN: usize = 50;
 
 /// One file or folder together with a German sentence that explains why it matters.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Finding {
     pub path: PathBuf,
     pub text: String,
 }
 #[derive(Default, Debug)]
-#[allow(dead_code)]
 pub struct Inventory {
     pub dlls: Vec<PathBuf>,
     /// One entry per anti-cheat system. Not empty means that nothing may be changed.
@@ -39,7 +38,6 @@ pub struct Inventory {
     /// `game_root` is a guess. The surrounding folders were searched as well.
     pub root_uncertain: bool,
 }
-#[allow(dead_code)]
 impl Inventory {
     /// Reasons against changing files, ready for display.
     pub fn reasons(&self) -> Vec<String> {
@@ -219,7 +217,6 @@ pub fn inventory(root: &Path) -> Inventory {
 }
 /// Like `inventory`, after the user confirmed that `root` is the complete game folder.
 /// Only then a guessed surrounding folder is left out.
-#[allow(dead_code)]
 pub fn inventory_confirmed(root: &Path) -> Inventory {
     scan(root, &root::home(), true, LIMIT)
 }

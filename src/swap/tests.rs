@@ -10,10 +10,13 @@ struct Setup {
 fn fg(tail: &[u8]) -> Vec<u8> {
     dll(library::NAMES[2], [310, 9, 16, 0], tail)
 }
-/// Two copies of the FG library, both to be replaced.
 fn setup() -> Setup {
+    setup_in("game")
+}
+/// Two copies of the FG library, both to be replaced.
+fn setup_in(game: &str) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
-    let (data, game) = (tmp.path().join("data"), tmp.path().join("game"));
+    let (data, game) = (tmp.path().join("data"), tmp.path().join(game));
     fs::create_dir_all(&data).unwrap();
     let after = catalog::put(&data, 2, &fg(b"new"), "Test").unwrap();
     let changes = ["a", "b"]
@@ -41,6 +44,25 @@ impl Setup {
     }
     fn holds(&self, n: usize, sha: &str) -> bool {
         check(&self.game, &self.changes[n].path, sha).is_ok()
+    }
+    /// Swaps the given files back to the version of the game.
+    fn back(&self, changes: &[Change]) -> PathBuf {
+        let back: Vec<_> = changes
+            .iter()
+            .map(|c| Change {
+                path: c.path.clone(),
+                before: c.after.clone(),
+                after: c.before.clone(),
+            })
+            .collect();
+        self.apply(&back).unwrap()
+    }
+    fn original(&self, n: usize) -> String {
+        let path = &self.changes[n].path;
+        original(&snapshots(&self.data), path, &digest(path).unwrap())
+    }
+    fn swapped(&self) -> Vec<PathBuf> {
+        swapped(&snapshots(&self.data), &self.game)
     }
     fn originals(&self) -> bool {
         (0..2).all(|n| self.holds(n, &self.changes[n].before.sha))
@@ -136,7 +158,7 @@ fn interrupted_swap_and_game_update_leave_a_way_out() {
     t.apply(&[next]).unwrap();
     let history = snapshots(&t.data);
     let now = &t.changes[0].after.sha;
-    assert_eq!(original(&history, &t.game, &t.changes[0].path, now), update);
+    assert_eq!(original(&history, &t.changes[0].path, now), update);
 }
 #[test]
 fn missing_file_does_not_stop_the_rest() {
@@ -185,7 +207,7 @@ fn newer_backup_comes_first() {
     };
     let second = t.apply(&[change]).unwrap();
     assert_eq!(
-        original(&snapshots(&t.data), &t.game, &t.changes[0].path, &third.sha),
+        original(&snapshots(&t.data), &t.changes[0].path, &third.sha),
         t.changes[0].before.sha
     );
     let e = restore(&t.data, &first).unwrap_err().to_string();
@@ -204,16 +226,7 @@ fn originals_return_from_backup_even_with_protection_markers() {
     let stored = t.changes[0].before.path(&t.data);
     fs::remove_dir_all(stored.parent().unwrap()).unwrap();
     fs::create_dir(t.game.join("EasyAntiCheat")).unwrap();
-    let back: Vec<_> = t
-        .changes
-        .iter()
-        .map(|c| Change {
-            path: c.path.clone(),
-            before: c.after.clone(),
-            after: c.before.clone(),
-        })
-        .collect();
-    t.apply(&back).unwrap();
+    t.back(&t.changes);
     assert!(t.originals());
     assert!(swapped(&snapshots(&t.data), &t.game).is_empty());
     assert!(t.apply(&t.changes).is_err());
@@ -235,6 +248,153 @@ fn damaged_backup_falls_back_to_the_catalog() {
     assert!(e.contains("unbrauchbar"), "{e}");
     assert_eq!(t.state(&dir).state, APPLIED);
     assert!(t.holds(0, &t.changes[0].after.sha));
+}
+#[test]
+fn update_with_a_formerly_swapped_version_is_the_new_original() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    let second = t.back(&t.changes[..1]);
+    assert!(t.swapped().is_empty());
+    // The game now ships exactly the version that was swapped in before.
+    let shipped = &t.changes[0].after.sha;
+    fs::write(&t.changes[0].path, fg(b"new")).unwrap();
+    assert_eq!(t.original(0), *shipped);
+    assert!(t.swapped().is_empty());
+    for dir in [&second, &first] {
+        let e = restore(&t.data, dir).unwrap_err().to_string();
+        assert!(e.contains("abgeschlossen"), "{e}");
+    }
+    assert!(t.holds(0, shipped));
+    let list = snapshots(&t.data);
+    assert!(list.iter().all(|(_, s)| !s.live() && s.status() != APPLIED));
+    // Later swaps start from the new original.
+    let third = catalog::put(&t.data, 2, &fg(b"third"), "Test").unwrap();
+    let change = Change {
+        path: t.changes[0].path.clone(),
+        before: t.changes[0].after.clone(),
+        after: third,
+    };
+    let dir = t.apply(&[change]).unwrap();
+    assert_eq!(t.original(0), *shipped);
+    restore(&t.data, &dir).unwrap();
+    assert!(t.holds(0, shipped));
+}
+#[test]
+fn swap_after_an_update_ends_the_older_series() {
+    let t = setup();
+    t.apply(&t.changes[..1]).unwrap();
+    let path = &t.changes[0].path;
+    fs::write(path, fg(b"update")).unwrap();
+    let third = catalog::put(&t.data, 2, &fg(b"third"), "Test").unwrap();
+    let change = Change {
+        path: path.clone(),
+        before: catalog::read(path).unwrap().1,
+        after: third,
+    };
+    t.apply(std::slice::from_ref(&change)).unwrap();
+    assert_eq!(t.original(0), change.before.sha);
+    t.back(&[change]);
+    fs::write(path, fg(b"new")).unwrap();
+    assert_eq!(t.original(0), t.changes[0].after.sha);
+    assert!(t.swapped().is_empty());
+}
+#[test]
+fn only_the_returned_file_is_settled() {
+    let t = setup();
+    let first = t.apply(&t.changes).unwrap();
+    t.back(&t.changes[..1]);
+    let shipped = &t.changes[0].after.sha;
+    fs::write(&t.changes[0].path, fg(b"new")).unwrap();
+    assert_eq!(t.original(0), *shipped);
+    assert_eq!(t.original(1), t.changes[1].before.sha);
+    assert_eq!(t.swapped(), [t.changes[1].path.clone()]);
+    // The newer backup only holds the settled file and does not stand in the way.
+    restore(&t.data, &first).unwrap();
+    assert!(t.holds(0, shipped));
+    assert!(t.holds(1, &t.changes[1].before.sha));
+    // The restored journal still tells that the first file is done.
+    assert_eq!(t.original(0), *shipped);
+    assert!(t.swapped().is_empty());
+}
+#[test]
+fn interrupted_return_to_the_original() {
+    for keep in [true, false] {
+        let t = setup();
+        t.apply(&t.changes[..1]).unwrap();
+        let dir = t.back(&t.changes[..1]);
+        // Stopped after the file was replaced, before the journal said so.
+        let mut s = t.state(&dir);
+        s.state = SWITCHING.into();
+        storage::save(&dir.join("journal.json"), &s).unwrap();
+        assert!(snapshots(&t.data).iter().all(|(_, s)| s.live()));
+        if keep {
+            accept(&t.data, &dir).unwrap();
+            fs::write(&t.changes[0].path, fg(b"new")).unwrap();
+            assert_eq!(t.original(0), t.changes[0].after.sha);
+            assert!(t.swapped().is_empty());
+        } else {
+            restore(&t.data, &dir).unwrap();
+            assert!(t.holds(0, &t.changes[0].after.sha));
+            assert_eq!(t.original(0), t.changes[0].before.sha);
+            assert_eq!(t.swapped().len(), 1);
+        }
+    }
+}
+#[test]
+fn undoing_a_return_brings_the_swap_back() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    let dir = t.back(&t.changes[..1]);
+    undo(&lock(&t.data).unwrap(), &t.data, &dir).unwrap();
+    assert!(t.holds(0, &t.changes[0].after.sha));
+    assert_eq!(t.original(0), t.changes[0].before.sha);
+    restore(&t.data, &first).unwrap();
+    assert!(t.originals());
+}
+#[test]
+fn journals_of_the_program_folder_count_for_the_game_folder() {
+    let mut t = setup();
+    let dir = t.interrupt();
+    let mut s = t.state(&dir);
+    // Written by a version that took "a" for the game.
+    s.game = t.game.join("a");
+    s.rows.truncate(1);
+    s.rows[0].relative = library::NAMES[2].into();
+    storage::save(&dir.join("journal.json"), &s).unwrap();
+    assert!(t.apply(&t.changes[1..]).is_err());
+    s.state = APPLIED.into();
+    storage::save(&dir.join("journal.json"), &s).unwrap();
+    assert_eq!(t.original(0), t.changes[0].before.sha);
+    assert_eq!(t.swapped(), [t.changes[0].path.clone()]);
+    t.back(&t.changes[..1]);
+    assert!(t.originals() && t.swapped().is_empty());
+    t.game = t.game.join("b");
+    assert!(t.swapped().is_empty());
+}
+#[test]
+fn steam_update_blocks_swaps_and_running_ones_block_restores() {
+    let t = setup_in("steamapps/common/Demo");
+    let flags = |n: u32| {
+        let text =
+            format!(r#""AppState" {{ "appid" "42" "installdir" "Demo" "StateFlags" "{n}" }}"#);
+        fs::write(t.game.join("../../appmanifest_42.acf"), text).unwrap()
+    };
+    for (n, word) in [(4 | 2, "vorgemerkt"), (4 | 256, "gerade")] {
+        flags(n);
+        let e = t.apply(&t.changes).unwrap_err().to_string();
+        assert!(e.contains(word), "{e}");
+        assert!(t.originals() && snapshots(&t.data).is_empty());
+    }
+    flags(4);
+    let dir = t.apply(&t.changes).unwrap();
+    flags(4 | 256);
+    let e = restore(&t.data, &dir).unwrap_err().to_string();
+    assert!(e.contains("gerade"), "{e}");
+    assert!(t.holds(0, &t.changes[0].after.sha));
+    assert_eq!(t.state(&dir).state, APPLIED);
+    flags(4 | 2);
+    restore(&t.data, &dir).unwrap();
+    assert!(t.originals());
 }
 #[test]
 fn full_disk_is_noticed_before_anything_is_written() {
@@ -321,8 +481,8 @@ fn reads_alpha1_journals() {
     .unwrap();
     let list = vec![("x".into(), s)];
     let path = Path::new("/g/nvngx_dlss.dll");
-    assert_eq!(original(&list, Path::new("/g"), path, "b"), "a");
-    assert_eq!(original(&list, Path::new("/g"), path, "c"), "c");
+    assert_eq!(original(&list, path, "b"), "a");
+    assert_eq!(original(&list, path, "c"), "c");
 }
 #[test]
 fn rejects_symlink_and_outside() {

@@ -79,7 +79,10 @@ impl Setup {
         fs::write(self.file(), book.to_string()).unwrap()
     }
     fn journal(&self, state: &str, old: &str, new: &str) {
-        let dir = self.data.join("backups/2026-01-01_00-00-00_0");
+        self.journal_at("2026-01-01_00-00-00_0", state, old, new)
+    }
+    fn journal_at(&self, name: &str, state: &str, old: &str, new: &str) {
+        let dir = self.data.join("backups").join(name);
         fs::create_dir_all(&dir).unwrap();
         let s =
             json!({"game":self.game,"state":state,"rows":[{"relative":DLL,"old":old,"new":new}]});
@@ -172,6 +175,20 @@ fn protected_game_never_starts_with_mods() {
     let t = setup(json!({"schema":2,"hdr":"truehdr"}));
     fs::create_dir(t.game.join("EasyAntiCheat")).unwrap();
     t.run().blocked("Anti-Cheat");
+}
+#[test]
+fn protected_game_that_ships_a_formerly_swapped_version_starts() {
+    let t = setup(json!({"schema":2}));
+    fs::create_dir(t.game.join("EasyAntiCheat")).unwrap();
+    fs::write(t.game.join(DLL), "b").unwrap();
+    let (a, b) = (sha(b"a"), sha(b"b"));
+    t.journal_at("2026-01-01_00-00-00_0", "Angewendet", &a, &b);
+    t.run().blocked("Anti-Cheat");
+    // Back to the original, later an update brings the same version.
+    t.journal_at("2026-01-02_00-00-00_0", "Angewendet", &b, &a);
+    let r = t.run();
+    assert_eq!((r.started, r.outcome()), (true, "started"));
+    assert!(r.message.is_empty(), "{}", r.message);
 }
 #[test]
 fn pinned_version_must_match() {

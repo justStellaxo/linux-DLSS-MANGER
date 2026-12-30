@@ -1,6 +1,7 @@
 use crate::{
     catalog::{self, Item, hash},
-    library::{self, component, entries},
+    confirm,
+    library::{self, SteamUpdate, component, entries},
     storage,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -36,6 +37,9 @@ struct Row {
     /// No longer ours: replaced by a game update, missing, or given up by the user.
     #[serde(default)]
     closed: bool,
+    /// Part of a series of swaps that is over. See `settle`.
+    #[serde(default)]
+    settled: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -60,10 +64,26 @@ impl Snapshot {
     }
     /// The swap still counts, so its backup is needed to get back.
     pub fn live(&self) -> bool {
+        self.open() || self.live_rows().next().is_some()
+    }
+    pub fn status(&self) -> &str {
+        if self.state == APPLIED && !self.live() {
+            "Durch spätere Wechsel erledigt"
+        } else {
+            &self.state
+        }
+    }
+    /// Concerns this game. A program folder and the game folder above it are the same game.
+    pub fn concerns(&self, game: &Path) -> bool {
+        self.game.starts_with(game) || game.starts_with(&self.game)
+    }
+    fn counts(&self) -> bool {
         self.open() || self.state == APPLIED
     }
     fn live_rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|r| self.live() && !r.closed)
+        self.rows
+            .iter()
+            .filter(|r| self.counts() && !r.closed && !r.settled)
     }
 }
 pub type History = Vec<(PathBuf, Snapshot)>;
@@ -76,31 +96,84 @@ pub fn snapshots(data: &Path) -> History {
         })
         .collect();
     list.sort_by(|a, b| b.0.cmp(&a.0));
+    settle(&mut list);
     list
 }
-/// Follows our own swaps back to the version the game had before them.
-pub fn original(history: &History, game: &Path, path: &Path, current: &str) -> String {
-    let mut sha = current.to_owned();
-    for (_, s) in history.iter().filter(|(_, s)| s.game == game) {
-        for row in s.live_rows() {
-            if row.new == sha && game.join(&row.relative) == path {
-                sha = row.old.clone();
-                break;
+/// Marks swaps whose file has since returned to its original or was replaced by an update that
+/// a later swap started from. They say nothing about later files: a game update may well ship a version that was swapped in before.
+///
+/// This is derived on every read, so there is no step that an interruption could skip. Saving
+/// a journal for another reason stores the mark, because then its state no longer tells.
+fn settle(history: &mut History) {
+    struct Series {
+        original: String,
+        current: String,
+        rows: Vec<(usize, usize)>,
+    }
+    let mut series: BTreeMap<PathBuf, Series> = BTreeMap::new();
+    let mut done = Vec::new();
+    for (i, (_, s)) in history.iter().enumerate().rev() {
+        for (n, row) in s.rows.iter().enumerate() {
+            if row.closed || !(s.counts() || row.settled) {
+                continue;
+            }
+            let path = s.game.join(&row.relative);
+            let mut now = match series.remove(&path) {
+                Some(known) if known.current == row.old => known,
+                other => {
+                    // This swap found another file, so an update had already ended the series.
+                    done.extend(other.into_iter().flat_map(|c| c.rows));
+                    Series {
+                        original: row.old.clone(),
+                        current: String::new(),
+                        rows: vec![],
+                    }
+                }
+            };
+            now.current = row.new.clone();
+            now.rows.push((i, n));
+            if now.current == now.original && !s.open() {
+                done.append(&mut now.rows)
+            } else {
+                series.insert(path, now);
             }
         }
     }
-    sha
+    for (i, n) in done {
+        history[i].1.rows[n].settled = true
+    }
+}
+/// Follows our own swaps back to the version the game had before them.
+pub fn original(history: &History, path: &Path, current: &str) -> String {
+    let mut series: Option<(&str, &str)> = None;
+    for (_, s) in history.iter().rev() {
+        for row in s.live_rows() {
+            // An interrupted swap may not have reached this file.
+            if s.game.join(&row.relative) != path || s.open() && row.old == current {
+                continue;
+            }
+            let first = match series {
+                Some((first, last)) if last == row.old => first,
+                _ => &row.old,
+            };
+            series = Some((first, &row.new))
+        }
+    }
+    match series {
+        Some((first, last)) if last == current => first.into(),
+        _ => current.into(),
+    }
 }
 /// Files that currently hold a version put there by the manager.
 pub fn swapped(history: &History, game: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = history
         .iter()
-        .filter(|(_, s)| s.game == game)
-        .flat_map(|(_, s)| s.live_rows().map(|r| game.join(&r.relative)))
+        .flat_map(|(_, s)| s.live_rows().map(|r| s.game.join(&r.relative)))
+        .filter(|p| p.starts_with(game))
         .collect();
     paths.sort();
     paths.dedup();
-    paths.retain(|p| digest(p).is_ok_and(|sha| original(history, game, p, &sha) != sha));
+    paths.retain(|p| digest(p).is_ok_and(|sha| original(history, p, &sha) != sha));
     paths
 }
 fn digest(p: &Path) -> Result<String> {
@@ -317,11 +390,26 @@ fn found(game: &Path, row: &Row) -> Result<Found> {
         Found::Foreign("wurde durch ein Spielupdate oder ein anderes Programm geändert")
     })
 }
+/// Steam may start an update at any time, so this is asked again before every file.
+fn steam_idle(game: &Path) -> Result<()> {
+    let update = library::update(game);
+    ensure!(
+        update != SteamUpdate::Running,
+        "{}",
+        update.reason().unwrap_or_default()
+    );
+    Ok(())
+}
 /// Resets every file that still holds our version. Returns how many and what stays as it is.
 fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Vec<String>)> {
     let history = snapshots(data);
     let (mut todo, mut foreign, mut kept) = (vec![], vec![], vec![]);
-    for (n, row) in s.rows.iter().enumerate().filter(|(_, r)| !r.closed) {
+    for (n, row) in s
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.closed && !r.settled)
+    {
         match found(&s.game, row)? {
             Found::Old => {}
             Found::Unreadable(why) => bail!("{} {why}", row.relative.display()),
@@ -341,6 +429,8 @@ fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Ve
         }
     }
     if !todo.is_empty() {
+        // An update that only waits is fine: these are the files Steam expects.
+        steam_idle(&s.game)?;
         let sizes = todo
             .iter()
             .map(|(p, b, _)| Ok((p.metadata()?.len(), b.len() as u64)))
@@ -351,6 +441,7 @@ fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Ve
     s.state = RESTORING.into();
     storage::save(&journal, s)?;
     for (p, bytes, row) in &todo {
+        steam_idle(&s.game)?;
         check(&s.game, p, &row.new)?;
         atomic(p, bytes)?;
         check(&s.game, p, &row.old)?;
@@ -370,9 +461,18 @@ fn load(data: &Path, dir: &Path) -> Result<Snapshot> {
     );
     storage::load(&dir.join("journal.json"))
 }
+/// Like `load`, with the marks that follow from all journals together.
+fn load_settled(data: &Path, dir: &Path) -> Result<Snapshot> {
+    load(data, dir)?;
+    snapshots(data)
+        .into_iter()
+        .find(|(d, _)| d.file_name() == dir.file_name())
+        .map(|(_, s)| s)
+        .context("Sicherung nicht gefunden")
+}
 pub fn restore(data: &Path, dir: &Path) -> Result<String> {
     let _guard = lock(data)?;
-    let mut s = load(data, dir)?;
+    let mut s = load_settled(data, dir)?;
     ensure!(s.live(), "Diese Sicherung ist bereits abgeschlossen");
     ensure!(
         s.game.is_dir(),
@@ -382,10 +482,10 @@ pub fn restore(data: &Path, dir: &Path) -> Result<String> {
     idle(data, &s.game)?;
     if let Some((newer, _)) = snapshots(data).iter().find(|(d, other)| {
         d.file_name() > dir.file_name()
-            && other.game == s.game
-            && other
-                .live_rows()
-                .any(|r| s.live_rows().any(|own| own.relative == r.relative))
+            && other.live_rows().any(|r| {
+                let path = other.game.join(&r.relative);
+                s.live_rows().any(|own| s.game.join(&own.relative) == path)
+            })
     }) {
         bail!(
             "Diese Dateien wurden später noch einmal gewechselt. Zuerst die neuere Sicherung {} UTC wiederherstellen.",
@@ -406,7 +506,7 @@ pub fn restore(data: &Path, dir: &Path) -> Result<String> {
 /// Ends an interrupted operation, or one whose game is gone, without touching a game file.
 pub fn accept(data: &Path, dir: &Path) -> Result<String> {
     let _guard = lock(data)?;
-    let mut s = load(data, dir)?;
+    let mut s = load_settled(data, dir)?;
     let gone = !s.game.is_dir();
     ensure!(
         s.open() || s.live() && gone,
@@ -414,7 +514,7 @@ pub fn accept(data: &Path, dir: &Path) -> Result<String> {
     );
     let mut kept = Vec::new();
     for n in 0..s.rows.len() {
-        if s.rows[n].closed {
+        if s.rows[n].closed || s.rows[n].settled {
             continue;
         }
         let state = match found(&s.game, &s.rows[n])? {
@@ -432,7 +532,7 @@ pub fn accept(data: &Path, dir: &Path) -> Result<String> {
         };
         kept.push(format!("{} {state}", s.rows[n].relative.display()));
     }
-    s.state = if s.rows.iter().any(|r| !r.closed) {
+    s.state = if s.rows.iter().any(|r| !r.closed && !r.settled) {
         APPLIED
     } else {
         CLOSED
@@ -447,6 +547,7 @@ pub fn accept(data: &Path, dir: &Path) -> Result<String> {
 }
 /// Takes back a swap that has just been applied under the same guard.
 pub fn undo(_guard: &Guard, data: &Path, dir: &Path) -> Result<()> {
+    // Read without marks: a swap back to the original has to be undone as well.
     let mut s = load(data, dir)?;
     restore_inner(data, dir, &mut s).map(|_| ())
 }
@@ -454,18 +555,24 @@ pub fn undo(_guard: &Guard, data: &Path, dir: &Path) -> Result<()> {
 pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Result<PathBuf> {
     idle(data, game)?;
     let history = snapshots(data);
-    let inv = library::inventory(game);
+    let inv = confirm::inventory(data, game);
     // Going back to the game's own files stays possible, like `restore`.
     let back = changes
         .iter()
-        .all(|c| original(&history, game, &c.path, &c.before.sha) == c.after.sha);
+        .all(|c| original(&history, &c.path, &c.before.sha) == c.after.sha);
     ensure!(
         back || !inv.incomplete && inv.protected.is_empty(),
-        "Schutzmerkmale oder unvollständiger Scan"
+        "{}",
+        confirm::short(&inv.reasons())
+    );
+    ensure!(
+        !inv.update.blocks(),
+        "{}",
+        inv.update.reason().unwrap_or_default()
     );
     ensure!(!changes.is_empty(), "Keine Änderungen");
     ensure!(
-        !history.iter().any(|(_, s)| s.game == game && s.open()),
+        !history.iter().any(|(_, s)| s.concerns(game) && s.open()),
         "Ein früherer Wechsel wurde unterbrochen. Unter „Sicherungen“ wiederherstellen oder abschließen."
     );
     let mut rows = Vec::new();
@@ -500,6 +607,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
             old: before.sha,
             new: change.after.sha.clone(),
             closed: false,
+            settled: false,
         });
         payloads.push((old, new));
     }
@@ -546,6 +654,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
     let result = (|| -> Result<()> {
         for (row, (_, new)) in s.rows.iter().zip(&payloads) {
             let path = game.join(&row.relative);
+            steam_idle(game)?;
             check(game, &path, &row.old)?;
             atomic(&path, new)?;
             check(game, &path, &row.new)?;

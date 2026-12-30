@@ -1,6 +1,12 @@
 //! Profile launcher for `--run`. The decision table is documented in docs/handbuch.md.
 use crate::{
-    activation, book::Book, catalog, library, notify, profile, profile::Plan, storage, swap, system,
+    activation,
+    book::Book,
+    catalog, confirm,
+    library::{self, SteamUpdate},
+    notify, profile,
+    profile::Plan,
+    storage, swap, system,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -64,6 +70,7 @@ fn valid(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const INTERRUPTED: &str = "Ein DLL-Wechsel wurde unterbrochen. Im DLSS Manager unter „Sicherungen“ wiederherstellen oder abschließen.";
 #[derive(Default)]
 struct Start {
     game: PathBuf,
@@ -83,9 +90,7 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
         .find(|(_, s)| s.open() && profile::id(&s.game) == key)
     {
         start.game = s.game.clone();
-        bail!(
-            "Ein DLL-Wechsel wurde unterbrochen. Im DLSS Manager unter „Sicherungen“ wiederherstellen oder abschließen."
-        )
+        bail!(INTERRUPTED)
     }
     let file = data.join("profiles").join(format!("{key}.json"));
     if !file.exists() {
@@ -100,7 +105,14 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
         profile::id(&book.root) == key,
         "Die Profildatei gehört zu einem anderen Spielordner. Im DLSS Manager den Profilstarter neu kopieren."
     );
+    let book = book.follow(data)?;
     start.game = book.root.clone();
+    ensure!(
+        !history
+            .iter()
+            .any(|(_, s)| s.open() && s.concerns(&book.root)),
+        INTERRUPTED
+    );
     start.profile = book.selected.clone();
     let Some(mut p) = book.active else {
         if let Some(d) = book.active_damaged {
@@ -132,6 +144,13 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
             .push("Der Spielordner wurde verschoben. Das Spiel startet ohne Profil.".into());
         return Ok(());
     }
+    // An update that only waits changes no files yet, and pinned files are compared below.
+    let update = library::update(&book.root);
+    ensure!(
+        update != SteamUpdate::Running,
+        "{}",
+        update.reason().unwrap_or_default()
+    );
     start.notes = activation::drop_missing(&mut p, has);
     let plan = match p.plan() {
         Ok(plan) => plan,
@@ -146,25 +165,29 @@ fn prepare(data: &Path, key: &str, start: &mut Start, has: impl Fn(&str) -> bool
     let swapped = !swap::swapped(&history, &book.root).is_empty();
     let options = !plan.env.is_empty() || !plan.wrappers.is_empty();
     if options || bound || swapped {
-        let inv = library::inventory(&book.root);
+        let inv = confirm::inventory(data, &book.root);
         if !inv.protected.is_empty() {
             ensure!(
                 !p.mods() && !swapped,
-                "Anti-Cheat gefunden ({}). Mit ausgetauschten DLLs oder Mods droht eine Kontosperre. Im DLSS Manager ein Profil ohne DLL-Auswahl und Mods aktivieren.",
-                inv.protected.join(", ")
+                "Anti-Cheat gefunden. Mit ausgetauschten DLLs oder Mods droht eine Kontosperre. Im DLSS Manager ein Profil ohne DLL-Auswahl und Mods aktivieren.\n{}",
+                confirm::short(&inv.reasons())
             );
-            start.notes =
-                vec!["Anti-Cheat gefunden. Das Spiel startet ohne Profiloptionen.".into()];
+            start.notes = vec![format!(
+                "Anti-Cheat gefunden. Das Spiel startet ohne Profiloptionen.\n{}",
+                confirm::short(&inv.reasons())
+            )];
             return Ok(());
         }
         if inv.incomplete && (options || bound) {
             ensure!(
                 !bound,
-                "Der Spielordner ließ sich nicht vollständig prüfen, das Profil verlangt aber bestimmte Dateien. Zugriffsrechte und Verknüpfungen im Spielordner prüfen."
+                "Der Spielordner ließ sich nicht vollständig prüfen, das Profil verlangt aber bestimmte Dateien.\n{}",
+                confirm::short(&inv.reasons())
             );
-            start.notes = vec![
-                "Der Spielordner ließ sich nicht vollständig prüfen. Das Spiel startet ohne Profiloptionen.".into(),
-            ];
+            start.notes = vec![format!(
+                "Der Spielordner ließ sich nicht vollständig prüfen. Das Spiel startet ohne Profiloptionen.\n{}",
+                confirm::short(&inv.reasons())
+            )];
             return Ok(());
         }
         for (path, sha) in p.pins() {
@@ -185,6 +208,13 @@ fn report(data: Option<&Path>, key: &str, start: &Start, outcome: Outcome) {
         profile: start.profile.clone(),
         outcome,
         notes: start.notes.clone(),
+    };
+    // After a takeover the app looks for the report under the new folder.
+    let own = profile::id(&start.game);
+    let key = if start.game.as_os_str().is_empty() {
+        key
+    } else {
+        &own
     };
     for note in &r.notes {
         eprintln!("DLSS Manager · {note}")
@@ -236,5 +266,133 @@ pub fn run(data: Result<PathBuf>, key: &str, args: Vec<OsString>) {
     if let Err(e) = result {
         start.notes = vec![format!("{e:#}")];
         report(data.ok().as_deref(), key, &start, Outcome::Blocked);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{catalog::Item, confirm, profile::Profile, swap::Change, testpe::dll};
+    use std::fs;
+
+    struct Setup {
+        _tmp: tempfile::TempDir,
+        data: PathBuf,
+        root: PathBuf,
+        path: PathBuf,
+        new: Item,
+    }
+    const NAME: &str = library::NAMES[0];
+    fn setup(root: &str) -> Setup {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (data, root) = (base.join("data"), base.join(root));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(NAME);
+        fs::write(&path, dll(NAME, [3, 7, 0, 0], b"")).unwrap();
+        let new = catalog::put(&data, 0, &dll(NAME, [310, 1, 0, 0], b""), "Test").unwrap();
+        let t = Setup {
+            _tmp: tmp,
+            data,
+            root,
+            path,
+            new,
+        };
+        t.activate(&t.root);
+        t
+    }
+    impl Setup {
+        /// Active profile with the installed DLL pinned.
+        fn activate(&self, root: &Path) {
+            let mut p = Profile::default();
+            let sha = catalog::read(&self.path).unwrap().1.sha;
+            p.dlls.insert(self.path.clone(), sha);
+            Book::set_active(&self.data, root, "Demo", &p).unwrap();
+        }
+        fn swap(&self) -> Result<PathBuf> {
+            let change = Change {
+                path: self.path.clone(),
+                before: catalog::read(&self.path)?.1,
+                after: self.new.clone(),
+            };
+            let guard = swap::lock(&self.data)?;
+            swap::apply(&guard, &self.data, &self.root, &[change])
+        }
+        fn start(&self, root: &Path) -> Result<Start> {
+            let mut start = Start::default();
+            prepare(&self.data, &profile::id(root), &mut start, |_| true)?;
+            Ok(start)
+        }
+        #[track_caller]
+        fn both_refuse(&self, reason: &str) {
+            for e in [
+                self.swap().unwrap_err(),
+                self.start(&self.root).err().expect("Start erlaubt"),
+            ] {
+                let e = format!("{e:#}");
+                assert!(e.contains(reason), "{e}");
+            }
+        }
+    }
+    #[test]
+    fn swap_and_start_refuse_while_steam_updates() {
+        let t = setup("steamapps/common/Demo");
+        let flags = |n: u32| {
+            let text =
+                format!(r#""AppState" {{ "appid" "42" "installdir" "Demo" "StateFlags" "{n}" }}"#);
+            fs::write(t.root.join("../../appmanifest_42.acf"), text).unwrap()
+        };
+        flags(4 | 1024);
+        t.both_refuse("Steam ändert gerade die Dateien");
+        flags(4 | 2);
+        assert!(t.swap().is_err());
+        assert!(t.start(&t.root).unwrap().notes.is_empty());
+        flags(4);
+        t.start(&t.root).unwrap();
+        t.swap().unwrap();
+    }
+    #[test]
+    fn swap_and_start_use_the_same_confirmation() {
+        let t = setup("Ablage/Spiel");
+        fs::create_dir_all(t.root.join("Daten")).unwrap();
+        fs::create_dir_all(t.root.join("../Anderes/EasyAntiCheat")).unwrap();
+        t.both_refuse("Easy Anti-Cheat");
+        let seen = library::inventory(&t.root);
+        assert!(seen.root_uncertain);
+        confirm::accept(&t.data, &t.root, &seen).unwrap();
+        t.start(&t.root).unwrap();
+        fs::create_dir(t.root.join("Daten/BattlEye")).unwrap();
+        t.both_refuse("BattlEye");
+        fs::remove_dir(t.root.join("Daten/BattlEye")).unwrap();
+        fs::create_dir(t.root.join("Neu")).unwrap();
+        t.both_refuse("Easy Anti-Cheat");
+        confirm::accept(&t.data, &t.root, &library::inventory(&t.root)).unwrap();
+        t.swap().unwrap();
+    }
+    #[test]
+    fn starter_of_the_old_folder_follows_a_takeover() {
+        let t = setup("Spiele/Demo/bin/x64");
+        let game = t.root.join("../..").canonicalize().unwrap();
+        assert_eq!(Book::former(&t.data, &game), std::slice::from_ref(&t.root));
+        Book::take_over(&t.data, &game, &t.root).unwrap();
+        assert!(Book::former(&t.data, &game).is_empty());
+        let start = t.start(&t.root).unwrap();
+        assert_eq!((start.game, start.profile), (game.clone(), "Demo".into()));
+        // The new folder decides from now on.
+        let p = Profile {
+            fps: 77,
+            ..Default::default()
+        };
+        Book::set_active(&t.data, &game, "Neu", &p).unwrap();
+        assert_eq!(t.start(&t.root).unwrap().profile, "Neu");
+        // A swap that was interrupted under the old folder still stops the game.
+        let dir = t.swap().unwrap();
+        let journal = dir.join("journal.json");
+        let text = fs::read_to_string(&journal).unwrap();
+        fs::write(&journal, text.replace("Angewendet", "Wechsel läuft")).unwrap();
+        for root in [&t.root, &game] {
+            assert!(t.start(root).is_err());
+        }
     }
 }

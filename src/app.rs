@@ -1,3 +1,4 @@
+mod folder;
 mod measure;
 mod profiles;
 pub mod theme;
@@ -57,6 +58,8 @@ pub struct Manager {
     /// Last start of the selected game and of any game, with the time of reading.
     starts: (Option<Report>, Option<Report>),
     starts_read: Option<Instant>,
+    /// Folders inside the selected game with profiles that could be taken over.
+    former: Vec<PathBuf>,
 }
 impl Manager {
     pub fn new(root: PathBuf) -> Self {
@@ -83,6 +86,7 @@ impl Manager {
             closing: false,
             starts: (None, None),
             starts_read: None,
+            former: vec![],
             smoke: std::env::args_os()
                 .nth(1)
                 .is_some_and(|s| s == "--smoke-test"),
@@ -103,7 +107,8 @@ impl Manager {
                 Event::Scan(path, inv, inspected) => {
                     if self.game.as_ref().is_some_and(|g| g.root == path) {
                         self.versions.inspected(&self.root, inspected);
-                        self.inventory = Some(inv)
+                        self.inventory = Some(inv);
+                        self.read_former()
                     }
                 }
                 Event::Measured(path, res) => self.measured(path, res),
@@ -323,6 +328,7 @@ impl Manager {
         self.starts_read = None;
         self.runtime.clear();
         let dir = game.root.clone();
+        let data = self.root.clone();
         self.message.clear();
         if self.game.as_ref().is_none_or(|g| g.root != dir) {
             self.versions.reset();
@@ -336,7 +342,7 @@ impl Manager {
         }
         self.game = Some(game);
         self.work(ui, move || {
-            let inv = library::inventory(&dir);
+            let inv = crate::confirm::inventory(&data, &dir);
             let inspected = crate::activation::inspect(&inv);
             Event::Scan(dir, inv, inspected)
         });
@@ -530,9 +536,7 @@ impl Manager {
                     ui.weak(format!("Prefix · {}", dir.display()));
                 }
                 if let Some(i) = &self.inventory {
-                    if i.incomplete || !i.protected.is_empty() {
-                        ui.colored_label(Color32::LIGHT_RED,format!("Dateiwechsel gesperrt · Unvollständige Prüfung oder Schutzmerkmale {}",i.protected.join(", ")));
-                    }
+                    folder::findings(ui, i);
                     if i.dlls.is_empty() {
                         ui.label("Keine DLSS-DLLs gefunden.");
                     }
@@ -543,6 +547,7 @@ impl Manager {
                         ui.label(format!("Weitere Komponenten · {}", i.mods.join(", ")));
                     }
                 }
+                self.folder_questions(ui, &g);
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("Geladene Bibliotheken prüfen")
@@ -733,6 +738,45 @@ mod window {
         }
         panic!("Vorgang endet nicht")
     }
+    fn select(app: &mut Manager, ctx: &egui::Context, root: &std::path::Path) {
+        ctx.run_ui(Default::default(), |ui| {
+            app.select(ui, Game::folder(root.into()))
+        })
+        .textures_delta
+        .clear();
+        settle(app, ctx);
+    }
+    #[test]
+    fn confirms_the_folder_and_takes_over_profiles_by_mouse() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (data, root) = (base.join("data"), base.join("Ablage/Spiel"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(base.join("Ablage/Anderes/EasyAntiCheat")).unwrap();
+        Book::save(&data, &root.join("bin"), "Alt", &Profile::default(), None).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(data.clone());
+        app.page = 1;
+        select(&mut app, &ctx, &root);
+        let shown = frame(&mut app, &ctx, vec![]);
+        for text in ["Easy Anti-Cheat erkannt", root.to_str().unwrap()] {
+            assert!(shown.iter().any(|(t, _)| t.starts_with(text)), "{shown:?}");
+        }
+        click(&mut app, &ctx, "Ja, vollständiger");
+        settle(&mut app, &ctx);
+        assert!(app.inventory.as_ref().unwrap().protected.is_empty());
+        click(&mut app, &ctx, "Bestätigung zurücknehmen");
+        settle(&mut app, &ctx);
+        assert!(!app.inventory.as_ref().unwrap().protected.is_empty());
+        click(&mut app, &ctx, "Profile übernehmen");
+        settle(&mut app, &ctx);
+        assert!(app.message.contains("übernommen"), "{}", app.message);
+        assert!(app.former.is_empty());
+        let book = Book::open(&data, &root).unwrap();
+        assert!(book.profiles.contains_key("Alt"));
+    }
     #[test]
     fn activates_and_closes_an_interrupted_swap_by_mouse() {
         let t = tempfile::tempdir().unwrap();
@@ -751,12 +795,7 @@ mod window {
         let mut app = Manager::new(data.clone());
         app.system = Some(System::default());
         app.page = 3;
-        ctx.run_ui(Default::default(), |ui| {
-            app.select(ui, Game::folder(root.clone()))
-        })
-        .textures_delta
-        .clear();
-        settle(&mut app, &ctx);
+        select(&mut app, &ctx, &root);
         click(&mut app, &ctx, "Neu");
         click(&mut app, &ctx, "Spiel beendet, Offline");
         assert_eq!(fs::read(&path).unwrap(), file(3));

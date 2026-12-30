@@ -2,7 +2,8 @@
 use crate::{
     book::Book,
     catalog::{self, Item, LABELS},
-    library::{self, Inventory},
+    confirm,
+    library::{Finding, Inventory},
     profile::Profile,
     swap::{self, Change, History},
 };
@@ -64,7 +65,10 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
     if let Err(e) = p.plan() {
         o.blockers.push(e.to_string())
     }
-    if s.history.iter().any(|(_, h)| h.game == s.root && h.open()) {
+    if s.history
+        .iter()
+        .any(|(_, h)| h.concerns(s.root) && h.open())
+    {
         o.blockers.push("Ein früherer DLL-Wechsel wurde unterbrochen. Zuerst unter „Sicherungen“ wiederherstellen oder abschließen.".into())
     }
     let mut back = true;
@@ -79,7 +83,7 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
                 continue;
             }
         };
-        let original = swap::original(s.history, s.root, path, &before.sha);
+        let original = swap::original(s.history, path, &before.sha);
         let target = pin.unwrap_or(&original);
         if *target == before.sha {
             continue;
@@ -128,23 +132,43 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
             ))
         }
     }
-    if !s.inventory.protected.is_empty() {
+    let inv = s.inventory;
+    let texts =
+        |list: &[Finding]| confirm::short(&list.iter().map(|f| f.text.clone()).collect::<Vec<_>>());
+    if let Some(reason) = inv.update.reason() {
+        let list = if o.changes.is_empty() {
+            &mut o.hints
+        } else {
+            &mut o.blockers
+        };
+        list.push(reason.into())
+    }
+    if !inv.protected.is_empty() {
         if p.mods() || !back {
             o.blockers.push(format!(
-                "Anti-Cheat gefunden ({}). Ausgetauschte DLLs und Mods sind hier gesperrt, sie können zu einer Kontosperre führen.",
-                s.inventory.protected.join(", ")
+                "Anti-Cheat gefunden. Ausgetauschte DLLs und Mods sind hier gesperrt, sie können zu einer Kontosperre führen.\n{}",
+                texts(&inv.blocked_by)
             ))
         } else {
-            o.hints
-                .push("Anti-Cheat gefunden. Das Spiel startet ohne Profiloptionen.".into())
+            o.hints.push(format!(
+                "Anti-Cheat gefunden. Das Spiel startet ohne Profiloptionen.\n{}",
+                texts(&inv.blocked_by)
+            ))
         }
-    } else if s.inventory.incomplete {
+    } else if inv.incomplete {
         if p.pins().next().is_some() || p.proxy_mod() || !back {
-            o.blockers.push("Der Spielordner ließ sich nicht vollständig prüfen. DLL-Wechsel und Proxy-Mods sind deshalb gesperrt.".into())
+            o.blockers.push(format!(
+                "Der Spielordner ließ sich nicht vollständig prüfen. DLL-Wechsel und Proxy-Mods sind deshalb gesperrt.\n{}",
+                texts(&inv.incomplete_by)
+            ))
         } else {
-            o.hints.push("Der Spielordner ließ sich nicht vollständig prüfen. Das Spiel startet ohne Profiloptionen.".into())
+            o.hints.push(format!(
+                "Der Spielordner ließ sich nicht vollständig prüfen. Das Spiel startet ohne Profiloptionen.\n{}",
+                texts(&inv.incomplete_by)
+            ))
         }
     }
+    o.hints.extend(inv.notes.iter().cloned());
     o.hints.extend(drop_missing(&mut p.clone(), has));
     o
 }
@@ -157,7 +181,7 @@ pub fn activate(
     known: Option<&Profile>,
 ) -> Result<String> {
     let guard = swap::lock(data)?;
-    let inventory = library::inventory(root);
+    let inventory = confirm::inventory(data, root);
     let o = outlook(
         profile,
         &State {
@@ -196,7 +220,7 @@ pub fn activate(
 }
 /// After files were restored by hand: does the active profile still get what it asks for?
 pub fn mismatch(data: &Path, root: &Path) -> Option<String> {
-    let book = Book::open(data, root).ok()?;
+    let book = Book::current(data, root).ok()?;
     let p = book.active?;
     p.pins()
         .any(|(path, sha)| catalog::read(path).map_or(true, |(_, i)| i.sha != *sha))

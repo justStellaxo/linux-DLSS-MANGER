@@ -20,7 +20,6 @@ pub enum SteamUpdate {
     Pending,
     Running,
 }
-#[allow(dead_code)]
 impl SteamUpdate {
     /// See https://github.com/lutris/lutris/blob/master/docs/steam.rst
     pub fn from_flags(flags: u64) -> Self {

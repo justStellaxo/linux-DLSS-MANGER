@@ -47,6 +47,25 @@ impl Versions {
         self.tags = storage::load(&root.join("releases.json")).unwrap_or_default();
     }
 }
+/// Returns whether the user wants to stop.
+fn download_row(ui: &mut Ui, (done, total): (u64, Option<u64>)) -> bool {
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(200));
+    let mib = |n: u64| format!("{:.1} MiB", n as f64 / f64::from(1 << 20));
+    ui.horizontal_wrapped(|ui| {
+        if let Some(total) = total {
+            ui.add(
+                egui::ProgressBar::new(done as f32 / total as f32)
+                    .desired_width(300.)
+                    .text(format!("{} von {}", mib(done), mib(total))),
+            );
+        } else {
+            ui.label(format!("{} geladen", mib(done)));
+        }
+        ui.button("Download abbrechen").clicked()
+    })
+    .inner
+}
 impl Manager {
     fn task(
         &mut self,
@@ -80,6 +99,11 @@ impl Manager {
                 ui.spinner();
                 ui.label("Dateivorgang läuft …");
             });
+            if let Some(state) = catalog::DOWNLOAD.get()
+                && download_row(ui, state)
+            {
+                catalog::DOWNLOAD.cancel()
+            }
         }
         ui.add_enabled_ui(!self.versions.busy, |ui| self.version_selection(ui));
     }
@@ -192,7 +216,7 @@ impl Manager {
                         }
                     };
                     let pick = v.picks.entry(p.clone()).or_default();
-                    let original = swap::original(&v.history, &game.root, p, &before.sha);
+                    let original = swap::original(&v.history, p, &before.sha);
                     ui.label(format!(
                         "{}    ·    installiert {}",
                         LABELS[before.kind],
@@ -248,11 +272,9 @@ impl Manager {
                 })
             });
         }
-        if inv.incomplete || !inv.protected.is_empty() {
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                "Schutzmerkmale oder unvollständiger Scan. Wechsel gesperrt, nur die Rückkehr zum Original ist möglich.",
-            );
+        folder::findings(ui, inv);
+        if !inv.reasons().is_empty() {
+            ui.weak("Zum Original zurück führt meist trotzdem ein Weg, über ein Profil ohne DLL-Auswahl oder die Sicherungen.");
         }
         if ui.button("Weiter zum Profil").clicked() {
             self.page = 3
@@ -271,7 +293,7 @@ impl Manager {
                 ui.strong(format!(
                     "{} UTC    ·    {}",
                     dir.file_name().unwrap().to_string_lossy(),
-                    s.state
+                    s.status()
                 ));
                 ui.monospace(s.game.display().to_string());
                 ui.label(s.files());
@@ -385,4 +407,42 @@ impl Versions {
     pub fn count(&self) -> usize {
         self.all.len()
     }
+}
+
+#[test]
+fn download_row_shows_progress_and_cancels() {
+    let ctx = egui::Context::default();
+    let draw = |state, events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let (mut stop, mut area) = (false, egui::Rect::NOTHING);
+        let mut out = ctx.run_ui(input, |ui| {
+            stop = download_row(ui, state);
+            area = ui.min_rect();
+        });
+        out.textures_delta.clear();
+        let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        (stop, area, format!("{:?}", out.shapes), wait)
+    };
+    let half = (5 << 20, Some(10 << 20));
+    draw(half, vec![]);
+    let (stop, area, shapes, wait) = draw(half, vec![]);
+    assert!(!stop && shapes.contains("5.0 MiB von 10.0 MiB"));
+    assert!(wait <= std::time::Duration::from_millis(200));
+    // The button is the last item of the row.
+    let pos = area.right_center() - egui::vec2(20., 0.);
+    let press = |pressed| {
+        let button = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(half, vec![egui::Event::PointerMoved(pos), button]).0
+    };
+    assert!(!press(true));
+    assert!(press(false));
+    assert!(draw((3 << 20, None), vec![]).2.contains("3.0 MiB geladen"));
 }

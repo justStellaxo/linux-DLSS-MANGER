@@ -1,5 +1,6 @@
 //! The profile file of one installation: saved profiles plus the activated state.
 use crate::{
+    library,
     profile::{Profile, id},
     storage,
 };
@@ -47,6 +48,8 @@ pub struct Book {
     pub profiles: BTreeMap<String, Profile>,
     pub damaged: BTreeMap<String, Damaged>,
     pub notice: String,
+    /// Set after the profiles were taken over for this folder. The entries here stay as they were.
+    pub moved: Option<PathBuf>,
 }
 pub fn file(data: &Path, root: &Path) -> PathBuf {
     data.join("profiles").join(format!("{}.json", id(root)))
@@ -75,6 +78,7 @@ impl Book {
             root: serde_json::from_value(v["root"].take())
                 .context("Spielordner fehlt in der Profildatei")?,
             selected: v["selected"].as_str().unwrap_or_default().into(),
+            moved: v["moved"].as_str().map(PathBuf::from),
             ..Default::default()
         };
         let Value::Object(list) = v["profiles"].take() else {
@@ -150,7 +154,7 @@ impl Book {
         storage::save(
             path,
             &json!({"schema": SCHEMA, "root": self.root, "selected": self.selected,
-                "active": active, "profiles": profiles}),
+                "active": active, "profiles": profiles, "moved": self.moved}),
         )
     }
     /// Applies one edit to the current file content, so other windows keep their changes.
@@ -206,8 +210,103 @@ impl Book {
             b.selected = name.into();
             b.active = Some(profile.clone());
             b.active_damaged = None;
+            b.moved = None;
             Ok(())
         })
+    }
+    /// The profiles in effect after a takeover, for starters that still name the old folder.
+    pub fn follow(self, data: &Path) -> Result<Self> {
+        let Some(root) = &self.moved else {
+            return Ok(self);
+        };
+        let b = Self::read(&file(data, root)).context("Übernommene Profile nicht gefunden")?;
+        ensure!(
+            b.root == *root && self.root.starts_with(root) && b.moved.is_none(),
+            "Verweis auf den neuen Spielordner ungültig"
+        );
+        Ok(b)
+    }
+    pub fn current(data: &Path, root: &Path) -> Result<Self> {
+        Self::open(data, root)?.follow(data)
+    }
+    /// Folders inside `root` with own profiles, for example from versions that took the
+    /// program folder for the game.
+    pub fn former(data: &Path, root: &Path) -> Vec<PathBuf> {
+        library::entries(&data.join("profiles"))
+            .filter_map(|p| {
+                let b = Self::read(&p).ok()?;
+                (p == file(data, &b.root)
+                    && b.root != root
+                    && b.root.starts_with(root)
+                    && b.moved.is_none())
+                .then_some(b.root)
+            })
+            .collect()
+    }
+    /// Copies profiles, active state and measurements of `old` to `root`. Nothing is deleted.
+    /// Pinned files and backups use full paths and stay valid.
+    pub fn take_over(data: &Path, root: &Path, old: &Path) -> Result<String> {
+        ensure!(
+            old != root && old.starts_with(root),
+            "Der alte Ordner gehört nicht zu diesem Spiel"
+        );
+        let source = Self::open(data, old)?;
+        let part = old.strip_prefix(root)?.display().to_string();
+        let runs = |root: &Path| data.join("runs").join(format!("{}.json", id(root)));
+        let mut text =
+            format!("Profile aus „{part}“ übernommen. Die alten Dateien bleiben erhalten.");
+        if runs(old).is_file() {
+            if runs(root).exists() {
+                text += "\nDie Messungen des alten Ordners wurden nicht übernommen, weil für dieses Spiel schon eigene vorhanden sind."
+            }
+            storage::keep_copy(&runs(old), &runs(root))?;
+        }
+        Self::update(data, root, |b| {
+            let free = |b: &Self, name: &str| {
+                let mut name = name.to_owned();
+                while b.profiles.contains_key(&name) || b.damaged.contains_key(&name) {
+                    name += &format!(" ({part})")
+                }
+                name
+            };
+            let mut selected = source.selected.clone();
+            for (name, p) in &source.profiles {
+                let renamed = format!("{name} ({part})");
+                if let Some(same) = [name, &renamed]
+                    .into_iter()
+                    .find(|n| b.profiles.get(*n) == Some(p))
+                {
+                    if *name == source.selected {
+                        selected = same.clone()
+                    }
+                    continue;
+                }
+                let target = free(b, name);
+                if *name == source.selected {
+                    selected = target.clone()
+                }
+                b.profiles.insert(target, p.clone());
+            }
+            for (name, d) in &source.damaged {
+                // Already there after an interrupted takeover.
+                if b.damaged.values().any(|known| known.raw == d.raw) {
+                    continue;
+                }
+                b.damaged.insert(free(b, name), d.clone());
+            }
+            if b.active.is_none() && b.active_damaged.is_none() {
+                b.active = source.active.clone();
+                b.active_damaged = source.active_damaged.clone();
+                b.selected = selected
+            }
+            Ok(())
+        })?;
+        // Last step: only now may a starter with the old folder use the new file.
+        Self::update(data, old, |b| {
+            b.moved = Some(root.into());
+            Ok(())
+        })?;
+        Ok(text)
     }
     pub fn remove_damaged(data: &Path, root: &Path, name: &str) -> Result<Self> {
         Self::update(data, root, |b| {
@@ -320,6 +419,48 @@ mod tests {
             fps(30)
         );
         assert!(b.selected.is_empty() && b.active.is_none());
+    }
+    #[test]
+    fn takeover_keeps_everything() {
+        let bad = json!({"schema":2,"sr":"Q9"});
+        let t = tempfile::tempdir().unwrap();
+        let game = t.path().join("Demo");
+        let old = game.join("bin/x64");
+        let path = file(t.path(), &old);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let content = json!({"root":old,"selected":"A",
+            "profiles":{"A":{"fps":30},"B":{"fps":60},"Bad":bad}});
+        fs::write(&path, content.to_string()).unwrap();
+        let runs = |root: &Path| t.path().join("runs").join(format!("{}.json", id(root)));
+        storage::save(&runs(&old), &json!(["run"])).unwrap();
+        let own = Profile {
+            fps: 90,
+            ..Default::default()
+        };
+        Book::save(t.path(), &game, "A", &own, None).unwrap();
+
+        Book::take_over(t.path(), &game, &old).unwrap();
+        let b = Book::open(t.path(), &game).unwrap();
+        assert_eq!(b.profiles["A"], own);
+        assert_eq!(b.profiles["A (bin/x64)"].fps, 30);
+        assert_eq!(b.profiles["B"].fps, 60);
+        assert_eq!(b.damaged["Bad"].raw, bad);
+        assert_eq!(b.selected, "A (bin/x64)");
+        assert_eq!(b.active.unwrap().fps, 30);
+        assert_eq!(
+            fs::read(runs(&game)).unwrap(),
+            fs::read(runs(&old)).unwrap()
+        );
+        // The old file keeps its content and the alpha 1 original.
+        let before = Book::open(t.path(), &old).unwrap();
+        assert_eq!((before.profiles.len(), before.selected.as_str()), (2, "A"));
+        assert_eq!(before.moved, Some(game.clone()));
+        let backup = fs::read_to_string(path.with_extension("alpha1.json")).unwrap();
+        assert_eq!(backup, content.to_string());
+        // Repeating it, for example after an interruption, adds nothing.
+        Book::take_over(t.path(), &game, &old).unwrap();
+        assert_eq!(Book::open(t.path(), &game).unwrap().damaged.len(), 1);
+        assert!(Book::take_over(t.path(), &old, &game).is_err());
     }
     #[test]
     fn broken_global_default_does_not_block_new_games() {

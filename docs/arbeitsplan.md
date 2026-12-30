@@ -16,6 +16,17 @@ Start am 30. Dezember 2026. Verantwortlich für Implementierung, Dokumentation u
 
 - Nach jedem abgeschlossenen Paket Tests und Status dokumentieren, committen und auf den aktuellen Zweig pushen. Kein Force-Push. Keine privaten Daten, proprietären DLLs oder lokalen Protokolle einchecken.
 - Builds auf dem gemeinsamen Server nach Speicherprüfung mit niedriger Priorität und höchstens drei parallelen Jobs. GitHub-Tests mit Zeitlimit auf Standardrechnern. Bei privatem Projekt nur plattformspezifische Freigabetests nach den Projektregeln. Keine automatischen kostenpflichtigen Läufe.
-- Ein gesetzter Parameter ist keine Bestätigung der Wirkung. Treiber-, Firmware-, UEFI-, Takt- und Tensor-Optionen lesend diagnostizieren. Die App läuft ohne Administratorrechte. Externe Mods bleiben eigenständige Installationen. Keine Umgehung von Anti-Cheat.
+- Ein gesetzter Parameter ist keine Bestätigung der Wirkung. Treiber-, Firmware-, UEFI-, Takt- und Tensor-Optionen diagnostiziert die App nur lesend. Die App läuft ohne Administratorrechte. Externe Mods bleiben eigenständige Installationen. Keine Umgehung von Anti-Cheat.
 - Alle Funktionen bekommen einen Status mit Nachweis. Ungeprüfte Hardwarekombinationen bleiben als experimentell gekennzeichnet. Bei fehlender Hardwareabnahme bleibt der Stand Vorabversion. Keine automatisierte Veröffentlichung am Stichtag.
+- Unlocks: Die App erkennt den Zustand, erklärt Nutzen und Risiken und zeigt einen Plan mit Prüfung und Rückweg. Ausgeführt wird er nur vom Nutzer im eigenen Terminal. Die Module selbst sind nicht Teil des Pakets. Jeder Plan nennt, wie gut seine Befehle belegt sind.
 - Referenz für den bisherigen Python-Prototyp und dessen Tests ist Git-Stand `6f2639c`. Der Rust-Desktop ist der einzige Anwendungszweig.
+
+## Reihenfolge der offenen Arbeiten
+
+Stand 30. Dezember 2026. Die Pakete B bis E sind in der Grundfassung umgesetzt. Bis zur Freigabe folgen in dieser Reihenfolge:
+
+1. Seite „Unlocks“ mit gemeinsamer Treiberdiagnose, Startoptionen je Proton-Version, Signaturprüfung und weitere Komponenten im Katalog.
+2. Nachweis zum letzten Spielstart mit Starter und Spielseite verbinden.
+3. Profile und Sicherungen verwalten und aufräumen, Bedienung für Einsteiger, Deinstallationsprogramm.
+4. Fenstertest aller Seiten, neues Paket und Anleitung für den Hardwaretest.
+5. Hardwaretest nach der [Abnahmematrix](abnahme.md), Korrekturen, Version 1.

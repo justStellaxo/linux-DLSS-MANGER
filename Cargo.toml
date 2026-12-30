@@ -34,3 +34,4 @@ opt-level = 2
 
 [workspace]
 members = ["crates/unlocker"]
+exclude = [".claude"]

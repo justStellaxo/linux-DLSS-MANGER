@@ -12,7 +12,7 @@ Unter Linux x86-64 mit aktuellem stabilem Rust, C-Linker, Vulkan und einem Wayla
 cargo run --locked
 ```
 
-Das optimierte Linux-Paket mit Benutzerinstaller und Prüfsumme erstellt `./packaging/package.sh` unter `dist/`. Das [Handbuch](docs/handbuch.md) führt durch Installation, Steam-Startoptionen und Wiederherstellung.
+Das Paket mit Benutzerinstaller und Prüfsumme braucht glibc 2.28 oder neuer. Die haben zum Beispiel Debian ab 10, Ubuntu ab 18.10, Fedora ab 29 und RHEL ab 8. Es entsteht im GitHub-Ablauf „Package“. Für den eigenen Rechner genügt `./packaging/package.sh --local`, das Ergebnis liegt unter `dist/`. Das [Handbuch](docs/handbuch.md) führt durch Installation, Steam-Startoptionen und Wiederherstellung.
 
 ## Funktionsumfang
 

@@ -2,18 +2,18 @@
 
 ## Installation
 
-Die Vorabversion richtet sich an Linux x86-64 mit Vulkan und Wayland oder X11. Der Dateidialog verwendet den Desktop-Dateiauswahldienst. Steam, Proton, MangoHud, Gamescope und die externen Grafik-Layer sind optionale, eigenständige Installationen. Die App braucht keine Root-Rechte.
+Die Vorabversion läuft auf Linux x86-64 mit Vulkan, Wayland oder X11 und glibc 2.28 oder neuer. Das erfüllen zum Beispiel Debian ab 10, Ubuntu ab 18.10, Fedora ab 29 und RHEL ab 8. `ldd --version` nennt die eigene Version. NixOS und Alpine führen das Programm nicht ohne Weiteres aus. Der Dateidialog verwendet den Desktop-Dateiauswahldienst. Steam, Proton, MangoHud, Gamescope und die externen Grafik-Layer sind optionale, eigenständige Installationen. Die App braucht keine Root-Rechte.
 
-Im Quellbaum startet `cargo run --locked` das Entwicklungsprogramm. Für den optimierten Build mit lokalem Paket unter `dist/` dient `./packaging/package.sh`. Ein vorhandenes Archiv zusammen mit der Prüfsummendatei im gleichen Ordner prüfen, entpacken und den Installer im entpackten Ordner ausführen.
+Im Quellbaum startet `cargo run --locked` das Entwicklungsprogramm. `./packaging/package.sh --local` baut ein Paket unter `dist/`, das nur für den eigenen Rechner gedacht ist. Ohne `--local` bricht der Bau ab, wenn das Programm eine neuere glibc als 2.28 verlangt. Pakete zum Weitergeben entstehen deshalb in einer alten Umgebung, mit dem von Hand startbaren GitHub-Ablauf „Package“. Ein vorhandenes Archiv zusammen mit der Prüfsummendatei im gleichen Ordner prüfen, entpacken und den Installer im entpackten Ordner ausführen.
 
 ```sh
-sha256sum -c dlss-manager-1.0.0-alpha.1-linux-x86_64.tar.gz.sha256
-tar -xzf dlss-manager-1.0.0-alpha.1-linux-x86_64.tar.gz
-cd dlss-manager-1.0.0-alpha.1-linux-x86_64
+sha256sum -c dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz.sha256
+tar -xzf dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz
+cd dlss-manager-1.0.0-alpha.2-linux-x86_64
 ./install.sh
 ```
 
-Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstellt einen Menüeintrag. Die Lizenz und die Hinweise zu den eingebundenen Paketen liegen danach unter `~/.local/share/doc/dlss-manager/`, bei gesetztem `XDG_DATA_HOME` unter `doc/dlss-manager/` in diesem Ordner. Ein erneuter Aufruf aktualisiert das Programm, Profile und Sicherungen bleiben erhalten. Läuft DLSS Manager dabei noch, arbeitet das offene Fenster bis zum Neustart mit der alten Version weiter. Der Installer sagt das und meldet auch, wenn `~/.local/bin` nicht im Suchpfad (`PATH`) steht. Der Menüeintrag funktioniert dann trotzdem. Fehlen Schreibrechte in einem der Ordner, bricht er vor der ersten Änderung ab. Mit `sudo` oder als root startet er nicht. Die Binärdatei ist für die Linux-Systembibliotheken des Build-Rechners erstellt. Bei einer älteren glibc lokal aus dem Quellcode bauen.
+Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstellt einen Menüeintrag. Die Lizenz und die Hinweise zu den eingebundenen Paketen liegen danach unter `~/.local/share/doc/dlss-manager/`, bei gesetztem `XDG_DATA_HOME` unter `doc/dlss-manager/` in diesem Ordner. Ein erneuter Aufruf aktualisiert das Programm, Profile und Sicherungen bleiben erhalten. Läuft DLSS Manager dabei noch, arbeitet das offene Fenster bis zum Neustart mit der alten Version weiter. Der Installer sagt das und meldet auch, wenn `~/.local/bin` nicht im Suchpfad (`PATH`) steht. Der Menüeintrag funktioniert dann trotzdem. Fehlen Schreibrechte in einem der Ordner, bricht er vor der ersten Änderung ab. Mit `sudo` oder als root startet er nicht. Startet das Programm auf dem System nicht, etwa wegen einer zu alten glibc, sagt er das ebenfalls vorher.
 
 ## Deinstallation
 
@@ -179,6 +179,7 @@ Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-sen
 | Protokoll einer Sicherung für dieses Spiel nicht lesbar | angehalten, unter **Sicherungen** ansehen und freigeben |
 | Startoption unvollständig oder Spielprogramm nicht gefunden | angehalten |
 | Steam läuft als Flatpak und sieht den Datenordner nicht | angehalten, Freigaben prüfen |
+| Ein anderer Launcher läuft als Flatpak und sieht den Datenordner nicht | angehalten, Profilstarter dort austragen |
 
 **Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Für Steam als Flatpak braucht der Profilstarter zwei Freigaben, siehe [Steam als Flatpak](#steam-als-flatpak). Die statische Zeile kommt ohne sie aus.
 

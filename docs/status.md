@@ -50,7 +50,7 @@ Kein Einrichtungsbefehl wurde bisher ausgeführt. Die Befehle stammen aus den Qu
 
 ## Lokales Paket
 
-`1.0.0-alpha.1` für Linux x86-64 wird mit Benutzerinstaller und separater SHA-256-Prüfsumme gebaut. `packaging/check-install.sh` prüft Installation, Update und Deinstallation in einem temporären Benutzerordner. Die Deinstallation behält Profile und Sicherungen. Sie löscht keine Daten, solange Spieldateien getauscht sind. Das Paket enthält keine NVIDIA-Dateien und keine Mods. Es wurde kein GitHub-Release erstellt.
+`1.0.0-alpha.2` für Linux x86-64 wird mit Benutzerinstaller und separater SHA-256-Prüfsumme gebaut. `packaging/check-install.sh` prüft Installation, Update und Deinstallation in einem temporären Benutzerordner. Die Deinstallation behält Profile und Sicherungen. Sie löscht keine Daten, solange Spieldateien getauscht sind. Das Paket enthält keine NVIDIA-Dateien und keine Mods. Es wurde kein GitHub-Release erstellt.
 
 Das Projekt steht seit dem 30. Dezember 2026 unter der MIT-Lizenz. Das Paket enthält `LICENSE` und die Lizenzhinweise der eingebundenen Pakete, Schriften und Daten.
 

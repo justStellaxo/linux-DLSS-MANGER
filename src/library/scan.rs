@@ -1,0 +1,498 @@
+//! Read-only search of a game folder for DLSS files and signs of an anti-cheat.
+use super::{
+    anticheat, component, root,
+    steam::{self, SteamUpdate},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const LIMIT: usize = 500_000;
+const SHOWN: usize = 50;
+
+/// One file or folder together with a German sentence that explains why it matters.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub struct Finding {
+    pub path: PathBuf,
+    pub text: String,
+}
+#[derive(Default, Debug)]
+#[allow(dead_code)]
+pub struct Inventory {
+    pub dlls: Vec<PathBuf>,
+    /// One entry per anti-cheat system. Not empty means that nothing may be changed.
+    pub protected: Vec<String>,
+    pub mods: Vec<String>,
+    /// Something was not searched. The game must not be treated as unprotected.
+    pub incomplete: bool,
+    /// What triggered `protected`.
+    pub blocked_by: Vec<Finding>,
+    /// What triggered `incomplete`.
+    pub incomplete_by: Vec<Finding>,
+    /// Hints that do not block, for example VAC.
+    pub notes: Vec<String>,
+    pub update: SteamUpdate,
+    /// Most likely installation folder. May lie above the searched folder.
+    pub game_root: PathBuf,
+    /// `game_root` is a guess. The surrounding folders were searched as well.
+    pub root_uncertain: bool,
+}
+#[allow(dead_code)]
+impl Inventory {
+    /// Reasons against changing files, ready for display.
+    pub fn reasons(&self) -> Vec<String> {
+        self.blocked_by
+            .iter()
+            .chain(&self.incomplete_by)
+            .map(|f| f.text.clone())
+            .chain(self.update.reason().map(String::from))
+            .collect()
+    }
+    fn block(&mut self, vendor: &str, path: &Path, text: String) {
+        if !self.protected.iter().any(|v| v == vendor) {
+            self.protected.push(vendor.into())
+        }
+        if self.blocked_by.len() < SHOWN {
+            self.blocked_by.push(Finding {
+                path: path.into(),
+                text,
+            })
+        }
+    }
+    fn gap(&mut self, path: &Path, text: &str) {
+        self.incomplete = true;
+        if self.incomplete_by.len() < SHOWN {
+            self.incomplete_by.push(Finding {
+                path: path.into(),
+                text: format!("{text}: {}", path.display()),
+            })
+        }
+    }
+    fn marker(&mut self, path: &Path, name: &str, dir: bool, file: bool, place: &str) {
+        let rule = dir
+            .then(|| anticheat::folder(name))
+            .flatten()
+            .or_else(|| file.then(|| anticheat::file(name)).flatten());
+        if let Some(rule) = rule {
+            let what = if dir && !file { "Ordner" } else { "Datei" };
+            self.block(
+                &rule.vendor,
+                path,
+                format!("{} erkannt. {what}{place}: {}", rule.vendor, path.display()),
+            )
+        }
+    }
+    /// Checks the entries of one folder without its subfolders.
+    fn shallow(&mut self, dir: &Path, place: &str) {
+        for e in fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(20_000)
+        {
+            let Ok(t) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            self.marker(&e.path(), &name, !t.is_file(), !t.is_dir(), place)
+        }
+    }
+}
+
+/// Wine links drives and user folders to places outside the game. No game files are behind them.
+fn wine_link(path: &Path) -> bool {
+    let mut parts = path.iter().rev().skip(1).map(|s| s.to_string_lossy());
+    if path
+        .parent()
+        .is_some_and(|p| p.ends_with("dosdevices") && p.with_file_name("drive_c").is_dir())
+    {
+        return true;
+    }
+    let mut last = parts.next();
+    for part in parts {
+        if part == "drive_c" {
+            return last.is_some_and(|s| s == "users");
+        }
+        last = Some(part)
+    }
+    false
+}
+
+struct Walk<'a> {
+    inv: &'a mut Inventory,
+    game: &'a Path,
+    region: &'a Path,
+    limit: usize,
+}
+impl Walk<'_> {
+    fn inside(&self, target: &Path) -> bool {
+        target.starts_with(self.game) || target.starts_with(self.region)
+    }
+    /// `skip` is a folder that was already searched.
+    fn run(&mut self, base: &Path, skip: Option<&Path>) {
+        let own = skip.is_none();
+        let place = if own {
+            ""
+        } else {
+            " außerhalb des gewählten Ordners"
+        };
+        let mut remaining = self.limit;
+        let mut stack = vec![base.to_owned()];
+        while let Some(dir) = stack.pop() {
+            let Ok(iter) = fs::read_dir(&dir) else {
+                self.inv.gap(&dir, "Ordner nicht lesbar");
+                continue;
+            };
+            for entry in iter {
+                if remaining == 0 {
+                    self.inv
+                        .gap(&dir, "Zu viele Dateien, die Suche wurde abgebrochen bei");
+                    return;
+                }
+                remaining -= 1;
+                let Ok(e) = entry else {
+                    self.inv.gap(&dir, "Ordner nicht vollständig lesbar");
+                    continue;
+                };
+                let path = e.path();
+                let Ok(t) = e.file_type() else {
+                    self.inv.gap(&path, "Eintrag nicht lesbar");
+                    continue;
+                };
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                self.inv
+                    .marker(&path, &name, !t.is_file(), !t.is_dir(), place);
+                if t.is_dir() {
+                    if skip != Some(path.as_path()) {
+                        stack.push(path)
+                    }
+                    continue;
+                }
+                let linked_dir = t.is_symlink() && path.is_dir();
+                if linked_dir {
+                    // Folders inside the searched area are visited under their real path, once.
+                    let known = path.canonicalize().is_ok_and(|p| self.inside(&p));
+                    if !known && !wine_link(&path) {
+                        self.inv.gap(
+                            &path,
+                            "Verknüpfter Ordner führt aus dem Spiel heraus und wurde nicht geprüft",
+                        )
+                    }
+                }
+                if own && !linked_dir {
+                    self.dlss(path, name, t.is_file())
+                }
+            }
+        }
+    }
+    fn dlss(&mut self, path: PathBuf, name: String, regular: bool) {
+        if component(&path).is_some() {
+            if regular {
+                self.inv.dlls.push(path)
+            } else {
+                self.inv
+                    .gap(&path, "DLSS-Datei ist eine Verknüpfung oder Sonderdatei")
+            }
+        } else if name.starts_with("sl.")
+            || name.starts_with("libnvidia-ngx-")
+            || ["dxgi.dll", "version.dll", "winmm.dll"].contains(&name.as_str())
+            || [
+                "optiscaler",
+                "dlssg_sm86",
+                "dlssg_to_fsr3",
+                "dlssg-open",
+                "dlss-enabler",
+                "mfgunlock",
+                "nvngx_dlssnr",
+            ]
+            .iter()
+            .any(|s| name.contains(s))
+        {
+            self.inv.mods.push(name)
+        }
+    }
+}
+
+/// Searches the folder and everything that probably belongs to the same installation.
+pub fn inventory(root: &Path) -> Inventory {
+    scan(root, &root::home(), false, LIMIT)
+}
+/// Like `inventory`, after the user confirmed that `root` is the complete game folder.
+/// Only then a guessed surrounding folder is left out.
+#[allow(dead_code)]
+pub fn inventory_confirmed(root: &Path) -> Inventory {
+    scan(root, &root::home(), true, LIMIT)
+}
+pub(super) fn scan(game: &Path, home: &Path, confirmed: bool, limit: usize) -> Inventory {
+    let mut inv = Inventory::default();
+    let place = root::locate(game, home);
+    let game = game.canonicalize().unwrap_or_else(|_| game.into());
+    let game = game.as_path();
+    let region = if confirmed && !place.certain {
+        game
+    } else {
+        &place.region
+    };
+    let mut walk = Walk {
+        inv: &mut inv,
+        game,
+        region,
+        limit,
+    };
+    walk.run(game, None);
+    if region != game && game.starts_with(region) {
+        walk.run(region, Some(game))
+    }
+    if let Some(above) = &place.above {
+        inv.shallow(above, " direkt über dem Spielordner")
+    }
+    if let Some(info) = steam::installed(&place.root) {
+        inv.update = info.update;
+        for id in info.apps {
+            for (vendor, note) in anticheat::app(id) {
+                match note {
+                    Some(rule) => inv.notes.push(format!("{}: {}", rule.vendor, rule.text)),
+                    None => inv.block(vendor, &place.root, format!(
+                        "{vendor} laut der Spieleliste von AreWeAntiCheatYet (Steam {id}). Auch ohne passende Dateien im Ordner gilt das Spiel als geschützt."
+                    )),
+                }
+            }
+        }
+        for prefix in info.prefixes {
+            for dir in [
+                "Program Files",
+                "Program Files (x86)",
+                "Program Files (x86)/Common Files",
+                "ProgramData",
+                "windows/system32/drivers",
+            ] {
+                inv.shallow(&prefix.join("drive_c").join(dir), " im Proton-Prefix")
+            }
+        }
+    }
+    inv.root_uncertain = !place.certain && !confirmed;
+    inv.game_root = place.root;
+    inv.dlls.sort();
+    inv.mods.sort();
+    inv.mods.dedup();
+    inv.notes.dedup();
+    inv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::NAMES;
+    use std::os::unix::fs::symlink;
+    struct Home(tempfile::TempDir);
+    impl Home {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+        fn path(&self) -> PathBuf {
+            self.0.path().canonicalize().unwrap()
+        }
+        fn dir(&self, rel: &str) -> PathBuf {
+            let p = self.path().join(rel);
+            fs::create_dir_all(&p).unwrap();
+            p
+        }
+        fn file(&self, rel: &str) -> PathBuf {
+            let p = self.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "").unwrap();
+            p
+        }
+        fn scan(&self, rel: &str) -> Inventory {
+            scan(&self.path().join(rel), &self.path(), false, LIMIT)
+        }
+    }
+
+    #[test]
+    fn every_marker_blocks_and_near_misses_do_not() {
+        for rule in anticheat::all() {
+            let (files, folders) = rule.samples();
+            for name in files {
+                let h = Home::new();
+                h.file(&format!("Games/T/sub/{}", name.to_uppercase()));
+                assert_eq!(
+                    h.scan("Games/T").protected,
+                    [rule.vendor.as_str()],
+                    "{name}"
+                );
+                let h = Home::new();
+                h.file(&format!("Games/T/x{name}x"));
+                h.dir(&format!("Games/T/{name}.d"));
+                assert!(h.scan("Games/T").protected.is_empty(), "{name}");
+            }
+            for name in folders {
+                let h = Home::new();
+                h.dir(&format!("Games/T/sub/{}", name.to_uppercase()));
+                assert_eq!(
+                    h.scan("Games/T").protected,
+                    [rule.vendor.as_str()],
+                    "{name}"
+                );
+                let h = Home::new();
+                h.file(&format!("Games/T/{name}_Music.pak"));
+                h.dir(&format!("Games/T/x{name}"));
+                let inv = h.scan("Games/T");
+                // Unmistakable product names also match with a suffix.
+                assert!(
+                    inv.protected.is_empty()
+                        || anticheat::file(&format!("{name}_music.pak")).is_some(),
+                    "{name}"
+                );
+            }
+        }
+        let h = Home::new();
+        h.file("Games/T/Vanguard_Music.pak");
+        let inv = h.scan("Games/T");
+        assert!(inv.protected.is_empty() && !inv.incomplete);
+    }
+    #[test]
+    fn markers_above_the_program_folder() {
+        for start in ["T/bin/x64", "T/P/Binaries/Win64", "T/Game", "T/a/b/c"] {
+            let h = Home::new();
+            h.dir(&format!("Games/{start}"));
+            h.dir("Games/T/EasyAntiCheat");
+            h.dir("Games/Anderes/BattlEye");
+            let inv = h.scan(&format!("Games/{start}"));
+            assert_eq!(inv.protected, ["Easy Anti-Cheat"], "{start}");
+            assert!(inv.blocked_by[0].path.ends_with("T/EasyAntiCheat"));
+            assert!(inv.reasons()[0].contains("außerhalb"));
+        }
+    }
+    #[test]
+    fn neighbours_in_a_library_do_not_count() {
+        let h = Home::new();
+        h.dir("Games/T/bin");
+        h.dir("Games/Anderes/BattlEye");
+        h.dir("BattlEye");
+        let inv = h.scan("Games/T");
+        assert!(inv.protected.is_empty() && !inv.incomplete && !inv.root_uncertain);
+        h.dir("Games/EasyAntiCheat");
+        assert_eq!(h.scan("Games/T").protected.len(), 1);
+    }
+    #[test]
+    fn guessed_root_is_visible_and_can_be_confirmed() {
+        let h = Home::new();
+        let game = h.dir("sammlung/T");
+        h.dir("sammlung/U/BattlEye");
+        let inv = h.scan("sammlung/T");
+        assert!(inv.root_uncertain);
+        assert_eq!(inv.protected, ["BattlEye"]);
+        let inv = scan(&game, &h.path(), true, LIMIT);
+        assert!(inv.protected.is_empty() && !inv.incomplete);
+        h.dir("sammlung/T/BattlEye");
+        assert_eq!(scan(&game, &h.path(), true, LIMIT).protected.len(), 1);
+    }
+    #[test]
+    fn links_loops_and_special_files() {
+        let h = Home::new();
+        let game = h.dir("Games/T");
+        h.dir("Games/T/daten/tief");
+        symlink(&game, game.join("daten/tief/schleife")).unwrap();
+        symlink("..", game.join("daten/hoch")).unwrap();
+        symlink("fehlt", game.join("kaputt")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(game.join("s")).unwrap();
+        std::process::Command::new("mkfifo")
+            .arg(game.join("rohr"))
+            .status()
+            .unwrap();
+        let inv = h.scan("Games/T");
+        assert!(!inv.incomplete, "{:?}", inv.incomplete_by);
+        symlink("daten", game.join("EasyAntiCheat")).unwrap();
+        assert_eq!(h.scan("Games/T").protected.len(), 1);
+        fs::remove_file(game.join("EasyAntiCheat")).unwrap();
+        h.dir("extern/BattlEye");
+        symlink(h.path().join("extern"), game.join("mods")).unwrap();
+        let inv = h.scan("Games/T");
+        assert!(inv.incomplete);
+        assert!(inv.incomplete_by[0].path.ends_with("T/mods"));
+        fs::remove_file(game.join("mods")).unwrap();
+        symlink("fehlt", game.join(NAMES[0])).unwrap();
+        let inv = h.scan("Games/T");
+        assert!(inv.incomplete && inv.incomplete_by[0].path.ends_with(NAMES[0]));
+    }
+    #[test]
+    fn wine_prefix_inside_the_game_is_no_gap() {
+        let h = Home::new();
+        let game = h.dir("Games/T");
+        h.dir("Games/T/pfx/drive_c/users/ich");
+        h.dir("Games/T/pfx/dosdevices");
+        h.dir("Dokumente");
+        symlink("/", game.join("pfx/dosdevices/z:")).unwrap();
+        symlink(
+            h.path().join("Dokumente"),
+            game.join("pfx/drive_c/users/ich/Documents"),
+        )
+        .unwrap();
+        assert!(!h.scan("Games/T").incomplete);
+        symlink("/", game.join("pfx/drive_c/spiel")).unwrap();
+        assert!(h.scan("Games/T").incomplete);
+    }
+    #[test]
+    fn unreadable_folder_and_limit_are_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Home::new();
+        let dir = h.dir("Games/T/geheim");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let inv = h.scan("Games/T");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root reads everything.
+        if inv.incomplete {
+            assert_eq!(inv.incomplete_by[0].path, dir)
+        }
+        for i in 0..20 {
+            h.file(&format!("Games/T/{i}"));
+        }
+        let inv = scan(&h.path().join("Games/T"), &h.path(), false, 10);
+        assert!(inv.incomplete && inv.reasons()[0].contains("Zu viele Dateien"));
+        assert!(h.scan("Games/gibt-es-nicht").incomplete);
+    }
+    #[test]
+    fn steam_list_update_state_and_prefix() {
+        let h = Home::new();
+        let write = |id: u32, flags: u32, dir: &str| {
+            h.dir(&format!("S/steamapps/common/{dir}/bin"));
+            fs::write(
+                h.path().join(format!("S/steamapps/appmanifest_{id}.acf")),
+                format!(
+                    r#""AppState" {{ "appid" "{id}" "installdir" "{dir}" "StateFlags" "{flags}" }}"#
+                ),
+            )
+            .unwrap()
+        };
+        write(553850, 4, "Geschützt");
+        write(570, 6, "Hinweis");
+        write(42, 1026, "Frei");
+        let inv = h.scan("S/steamapps/common/Geschützt/bin");
+        assert_eq!(inv.protected, ["nProtect GameGuard"]);
+        assert_eq!(inv.update, SteamUpdate::Current);
+        let inv = h.scan("S/steamapps/common/Hinweis");
+        assert!(inv.protected.is_empty() && inv.notes[0].contains("VAC"));
+        assert_eq!(inv.update, SteamUpdate::Pending);
+        let inv = h.scan("S/steamapps/common/Frei");
+        assert_eq!(inv.update, SteamUpdate::Running);
+        assert!(inv.update.blocks() && inv.reasons().len() == 1);
+        h.dir("S/steamapps/compatdata/42/pfx/drive_c/Program Files/Denuvo Anti-Cheat");
+        let inv = h.scan("S/steamapps/common/Frei");
+        assert_eq!(inv.protected, ["Denuvo Anti-Cheat"]);
+    }
+    #[test]
+    #[ignore = "Creates 300,000 files to measure the scan"]
+    fn large_game() {
+        let h = Home::new();
+        for d in 0..300 {
+            let dir = h.dir(&format!("Games/T/{}/{d}", d % 20));
+            for f in 0..1000 {
+                fs::File::create(dir.join(format!("asset_{f}.pak"))).unwrap();
+            }
+        }
+        let start = std::time::Instant::now();
+        let inv = h.scan("Games/T");
+        println!("300000 Dateien in {:?}", start.elapsed());
+        assert!(!inv.incomplete && inv.protected.is_empty());
+    }
+}

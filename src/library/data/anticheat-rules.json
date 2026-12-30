@@ -1,0 +1,142 @@
+{
+  "about": "Marker names are compared without regard to case and must match completely. One '*' at the start or end stands for any characters and is only used where the rest is unmistakable. 'folders' match directories, 'files' match files. level 'block' forbids changes, 'note' is only shown. 'apps' are the names this vendor has in anticheat-steam-apps.json.",
+  "checked": "2026-12-30",
+  "rules": [
+    {
+      "vendor": "Easy Anti-Cheat", "level": "block",
+      "files": ["easyanticheat*", "libeasyanticheat*", "eac_server64.dll", "eac_launcher.exe"],
+      "folders": ["easyanticheat", "easyanticheat_eos", "easyanticheat_x64", "easyanticheat_x86"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://www.epicgames.com/help/c-202300000001638/a202300000013240"]
+    },
+    {
+      "vendor": "Easy Anti-Cheat (EOS-Starter)", "level": "block",
+      "files": ["start_protected_game.exe"],
+      "sources": ["https://www.pcgamingwiki.com/wiki/Elden_Ring"]
+    },
+    {
+      "vendor": "BattlEye", "level": "block",
+      "files": ["beservice.exe", "beservice_x64.exe", "beclient*", "bedaisy.sys", "install_battleye.bat", "uninstall_battleye.bat", "*_be.exe"],
+      "folders": ["battleye"],
+      "sources": ["https://www.battleye.com/support/faq/", "https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://support.gaijin.net/hc/en-us/articles/21638218281362-BattlEye-troubleshooting", "https://www.loldrivers.io/drivers/db666d40-c9fa-4039-bfac-a5d7afd61b67/"]
+    },
+    {
+      "vendor": "Riot Vanguard", "level": "block",
+      "files": ["vgk.sys", "vgc.exe", "vgtray.exe"],
+      "folders": ["riot vanguard"],
+      "sources": ["https://support.riotgames.com/en-us/riot/performance/what-is-vanguard", "https://blog.gridinsoft.com/vgtray-exe/"]
+    },
+    {
+      "vendor": "RICOCHET (Call of Duty)", "level": "block",
+      "files": ["randgrid.sys"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://steamcommunity.com/app/1938090/discussions/0/6234751259568654706"]
+    },
+    {
+      "vendor": "nProtect GameGuard", "level": "block",
+      "files": ["gameguard.des", "gamemon.des", "gamemon64.des", "npggnt.des", "npggnt64.des", "npgmup.des", "npsc.des"],
+      "folders": ["gameguard"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://github.com/neetjn/oro-bypass", "https://freefixer.com/library/file/npggNT64.des-107503", "https://www.freefixer.com/library/file/npgmup.des-241782/", "https://www.elitepvpers.com/forum/soldier-front/242100-tips-gg-emulation-post2151864.html"]
+    },
+    {
+      "vendor": "XIGNCODE3 (Wellbia)", "level": "block",
+      "files": ["*.xem", "xhunter1.sys", "xhunter2.sys", "xspirit.sys"],
+      "folders": ["xigncode", "xigncode3"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://www.freefixer.com/library/publisher/Wellbia.com%20Co.,%20Ltd.", "https://www.loldrivers.io/drivers/ed3abb66-c577-44b8-89fa-80d300c82373/"]
+    },
+    {
+      "vendor": "HoYo-Schutz (miHoYo)", "level": "block",
+      "files": ["hoyokprotect.sys", "mhyprot.sys", "mhyprot2.sys", "mhyprot3.sys", "mhyprotect.sys", "mhyprotnap.sys", "mhyprotrpg.sys", "mhypbase.dll"],
+      "sources": ["https://codeberg.org/Krock/dawn/issues/480", "https://github.com/yaagl/yet-another-anime-game-launcher/issues/508", "https://www.trendmicro.com/en_us/research/22/h/ransomware-actor-abuses-genshin-impact-anti-cheat-driver-to-kill-antivirus.html", "https://www.loldrivers.io/drivers/2aa003cd-5f36-46a6-ae3d-f5afc2c8baa3/"]
+    },
+    {
+      "vendor": "Denuvo Anti-Cheat", "level": "block",
+      "files": ["denuvo-anti-cheat*"],
+      "folders": ["denuvo anti-cheat"],
+      "sources": ["https://www.advanceduninstaller.com/Denuvo-Anti-Cheat-45005961d672bc8a857e474b3b4e17b1-application.htm"]
+    },
+    {
+      "vendor": "PunkBuster", "level": "block",
+      "files": ["pnkbstra.exe", "pnkbstrb.exe", "pnkbstrk.sys", "pbsvc.exe", "pbsv.dll", "pbcl.dll"],
+      "folders": ["punkbuster"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://www.pbbans.com/information.php?page=pbsvc", "https://wolffiles.de/etmanual/en/Manual/et-pl/index.htm"]
+    },
+    {
+      "vendor": "FACEIT Anti-Cheat", "level": "block",
+      "files": ["faceit.sys", "faceit_ac.sys", "faceitclient.exe", "faceitservice.exe"],
+      "folders": ["faceit ac"],
+      "sources": ["https://support.faceit.com/hc/en-us/articles/360014175140-Troubleshooting-blue-screens", "https://malwaretips.com/blogs/uninstall-faceit-anti-cheat/", "https://advanceduninstaller.com/FACEIT-Anti-Cheat-90bc34bea9619a34e0ffd005c496ad9a-application.htm"]
+    },
+    {
+      "vendor": "Anti-Cheat Expert (Tencent ACE)", "level": "block",
+      "files": ["ace-base.sys", "ace-base64.sys", "ace-game.sys", "ace-setup64.exe", "sguard64.exe", "sguardsvc32.exe", "sguardsvc64.exe"],
+      "folders": ["anticheatexpert", "aceantibotclient"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://steamcommunity.com/app/2507950/discussions/0/4638240954399180226", "https://steamdb.info/patchnotes/7902953", "https://www.freefixer.com/library/file/ACE-BASE.sys-316126/", "https://any.run/report/68592edbad3f01a8265d4d461f1a2ed6e71e2e38be8df381159490ac8dad89eb/3fbfe91e-b0ef-465d-aba8-e3e7184ac09b"],
+      "unconfirmed": ["ace-base64.sys", "sguardsvc64.exe"]
+    },
+    {
+      "vendor": "Nexon Game Security (BlackCipher)", "level": "block",
+      "files": ["blackcall.aes", "blackcall64.aes", "blackcat64.sys", "blackcipher.aes", "blackcipher64.aes", "blackxchg.aes", "ngservice.exe"],
+      "folders": ["blackcipher"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://www.freefixer.com/library/file/BlackXchg.aes-206385", "https://steamcommunity.com/app/2074920/discussions/0/4408543929279652196", "https://support-maplestory.nexon.com/hc/en-us/articles/211274023-NGS-Initialization-Error-0xe1600301"]
+    },
+    {
+      "vendor": "Hyperion (Byfron, Roblox)", "level": "block",
+      "files": ["robloxplayerbeta.exe", "robloxplayerbeta.dll"],
+      "sources": ["https://devforum.roblox.com/t/the-new-roblox-64-bit-byfron-client-forbids-wine-users-from-using-it-most-likely-unintentional/2305528", "https://itsfoss.com/news/roblox-linux-end/"]
+    },
+    {
+      "vendor": "EA Javelin Anticheat", "level": "block",
+      "files": ["eaanticheat*"],
+      "folders": ["eaanticheat"],
+      "sources": ["https://help.ea.com/en/help/pc/ea-anticheat/", "https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://forums.ea.com/discussions/fc-26-technical-issues-en/fc-26-wont-launch-due-to-corrupted-javelin-anti-cheat-files/12978205"]
+    },
+    {
+      "vendor": "EQU8", "level": "block",
+      "files": ["equ8_conf.json"],
+      "folders": ["equ8"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini"]
+    },
+    {
+      "vendor": "AnyBrain", "level": "block",
+      "files": ["anybrainsdk.dll", "cerebro.dll"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini"]
+    },
+    {
+      "vendor": "NetEase Anti-Cheat", "level": "block",
+      "files": ["neacsafe64.sys", "neacsafe64_ex.sys", "nep2.dll"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini", "https://www.loldrivers.io/drivers/d474d8ad-14d9-4664-addd-86b4a9b7a1a5/"]
+    },
+    {
+      "vendor": "TenProtect", "level": "block",
+      "files": ["tp3helper.exe"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini"]
+    },
+    {
+      "vendor": "AhnLab HackShield", "level": "block",
+      "folders": ["hshield"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini"]
+    },
+    {
+      "vendor": "Fredaikis Anti-Cheat", "level": "block",
+      "folders": ["fredaikisanticheat"],
+      "sources": ["https://github.com/SteamDatabase/FileDetectionRuleSets/blob/master/rules.ini"]
+    },
+    {
+      "vendor": "Valve Anti-Cheat (VAC)", "level": "note",
+      "apps": ["VAC", "Valve Anti-Cheat"],
+      "text": "VAC prüft auf gesicherten Mehrspielerservern. VAC hat keine eigenen Dateien im Spielordner. Veränderte Spieldateien nicht online verwenden.",
+      "sources": ["https://help.steampowered.com/en/faqs/view/571A-97DA-70E9-FF74", "https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet"]
+    },
+    {
+      "vendor": "FairFight", "level": "note",
+      "apps": ["FairFight"],
+      "text": "FairFight wertet das Spielverhalten auf dem Server aus. Veränderte Spieldateien nicht online verwenden.",
+      "sources": ["https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet"]
+    },
+    {
+      "vendor": "PlayStation-Overlay", "level": "note",
+      "apps": ["PlayStation Overlay"],
+      "text": "Das PlayStation-Overlay ist kein Anti-Cheat, kann aber unter Linux den Onlinemodus verhindern.",
+      "sources": ["https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet"]
+    }
+  ]
+}

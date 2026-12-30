@@ -48,16 +48,17 @@ Während des Wechsels bleibt das Fenster offen. Wird es geschlossen, wartet es a
 
 Während eines laufenden Offline-Spiels kann **Spiele → Geladene Bibliotheken prüfen** die sichtbaren Dateizuordnungen unter `/proc` lesen. Es werden nur Prozesse des eigenen Benutzers mit einer eingebundenen Datei im gewählten Spielordner berücksichtigt. Die Anzeige nennt Bibliotheken und die Produktversion, solange auf der Festplatte noch dieselbe Datei liegt. Wurde sie seit dem Spielstart ersetzt, steht dort, dass die Version unbekannt ist. Ein Neustart des Spiels lädt die neue Datei. Ein eingebundenes Modul garantiert keine aktiven Effekte. Bei Containern oder eingeschränkten Rechten kann die Zuordnung fehlen.
 
-Für Steam nach dem Aktivieren **Profilstarter kopieren** verwenden. Bei Steam unter *Eigenschaften → Allgemein → Startoptionen* eintragen. Bisherige Optionen vor dem Ersetzen sichern. Den Installationsort des Programms stabil halten. Der Starter prüft das aktive Profil und festgelegte Dateihashes. Er schreibt beim Spielstart keine DLLs. Vorhandene Einträge in `WINEDLLOVERRIDES`, etwa von anderen Mods, bleiben erhalten. Nur für dieselbe DLL gilt die Angabe des Profils.
+Für Steam nach dem Aktivieren **Profilstarter kopieren** verwenden. Bei Steam unter *Eigenschaften → Allgemein → Startoptionen* eintragen. Bisherige Optionen vor dem Ersetzen sichern. Den Installationsort des Programms stabil halten. Der Starter prüft das aktive Profil und festgelegte Dateihashes. Er schreibt beim Spielstart keine DLLs. Vorhandene Einträge in `WINEDLLOVERRIDES`, `DXVK_CONFIG`, `VK_INSTANCE_LAYERS` und `DXVK_NVAPI_DRS_SETTINGS`, etwa von anderen Mods, bleiben erhalten. Nur für dieselbe DLL oder dieselbe Einstellung gilt die Angabe des Profils. Setzt das Profil ein FPS-Limit, entfällt ein vorhandenes `DXVK_FRAME_RATE`.
 
 ### Wann das Spiel startet und wann nicht
 
-Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-send` oder `gdbus` vorhanden ist. Das letzte Ergebnis mit Uhrzeit steht unter **Profile**, Probleme zusätzlich in der **Übersicht**. Mods sind hier festgelegte DLL-Versionen, OptiScaler, DLSS Unlocked, dlssg-open, SM86, nv-vfg-vk, lsfg-vk und TrueHDR.
+Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-send` oder `gdbus` vorhanden ist. Das letzte Ergebnis mit Uhrzeit steht unter **Profile**, Probleme zusätzlich in der **Übersicht**. Mods sind hier festgelegte DLL-Versionen, OptiScaler (auch über Proton), DLSS Unlocked, dlssg-open, SM86, nv-vfg-vk, lsfg-vk und TrueHDR.
 
 | Lage beim Start | Ergebnis |
 |---|---|
 | Alles passt | Start mit Profil |
 | Gamescope, GameMode oder MangoHud fehlt | Start ohne dieses Programm, übriges Profil gilt |
+| Eine Option wirkt mit der verwendeten Proton-Version nicht | Start ohne diese Option, übriges Profil gilt, die Meldung nennt den Grund |
 | Kein Profil aktiv oder keine Profildatei vorhanden | Start ohne Profil |
 | Aktives Profil nicht lesbar oder ungültig, keine festgelegten DLLs oder Mods erkennbar | Start ohne Profil |
 | Aktives Profil nicht lesbar oder ungültig, mit festgelegten DLLs oder Proxy-Mod | angehalten |
@@ -75,7 +76,49 @@ Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-sen
 
 **Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Bei Steam als Flatpak liegt der Datenordner an anderer Stelle, der Starter findet dort keine Profile und meldet das. Außerdem muss die ausführbare Datei in der Sandbox sichtbar und lauffähig sein. Die statische Vorschau ist dort oft einfacher.
 
-Andere Launcher benötigen die Werte in der eigenen Umgebung. Der Direktstart eines ausgewählten Programms verwendet für Windows-EXE-Dateien `umu-run`, sofern im Suchpfad vorhanden. Launcher-spezifische Anmeldungen, Argumente und Stores sind über den eigentlichen Launcher zu starten. Eigene Shellbefehle übernimmt die App beim Import alter JSON-Profile nicht.
+Bei anderen Launchern den kopierten Profilstarter als vorangestellten Befehl eintragen, in Lutris „Command prefix“, in Heroic „Wrapper command“. Der Direktstart eines ausgewählten Windows-Programms verwendet `umu-run` mit genau der Proton-Version und dem Prefix, die im Launcher eingestellt sind. Ist eines davon nicht bekannt, läuft das Spiel mit Wine, verwaltet Bottles den Prefix oder fehlt `umu-run`, bietet die App keinen Direktstart an und nennt den Grund. Ein anderes Proton könnte den Prefix sonst umbauen. Linux-Versionen eines Spiels lassen sich direkt starten. Launcher-spezifische Anmeldungen, Argumente und Stores sind über den eigentlichen Launcher zu starten. Eigene Shellbefehle übernimmt die App beim Import alter JSON-Profile nicht.
+
+## Startoptionen und Proton-Version
+
+Welche Optionen wirken, hängt davon ab, womit das Spiel läuft. Die App liest Art und Version des Runners aus dem Launcher und zeigt sie unter **Profile**. Wirkt eine Option dort nicht, steht der Grund bei **Aktivieren**, zusammen mit den Versionen, die sie unterstützen. Solche Optionen werden nicht gesetzt.
+
+Der Profilstarter prüft das bei jedem Spielstart erneut, und zwar anhand des Startbefehls, den er vom Launcher bekommt. Wurde in Steam inzwischen eine andere Proton-Version gewählt, gelten deren Regeln. Lässt sich der Runner nicht bestimmen, setzt die App alle gewählten Optionen und sagt, dass die Prüfung nicht möglich war.
+
+Die Grenzen stammen aus den öffentlichen Quellen der Projekte, Stand Dezember 2026. Proton steht für die Fassungen von Valve.
+
+| Option | Proton | Proton Experimental | GE-Proton | CachyOS-Proton |
+|---|---|---|---|---|
+| DLSS-Vorgaben (Modus, Modell, Frame Generation, Streamline, Neural Rendering) | ab 10.0-1 | ab 18.02.2025 | ab 9-26 | ab 20250227 |
+| DLSS-Anzeige | ab 10.0-1 | ab 04.03.2025 | ab 9-26 | ab 20250227 |
+| GE / CachyOS Upgrade | nein | nein | ab 10-26 | ab 20250714 |
+| Streamline-Upgrade, nur zusammen mit dem Upgrade | nein | nein | ab 11-13 | nein |
+| NVIDIA NGX Updater | ja | ja | ja | ja |
+| Natives HDR ohne Gamescope | nein | nein | ab 10-1 | ab 20250515 |
+| TrueHDR ohne Gamescope, Wine Wayland | nein | nein | ab 10-1 | ab 20250509 |
+| FPS-Limit für DirectX 9 bis 11 | ab 8.0-5 | ja | ab 9-1 | ja |
+| FPS-Limit für DirectX 12 | ab 9.0-4 | ab 28.06.2024 | ab 9-8 | ab 20241206 |
+| OptiScaler über Proton | nein | nein | ab 11-12 | ab 20261014 |
+| Mehrfach-FG von DLSS Unlocked | nein | nein | ab 11-2 | ab 20250807 |
+| dlssg-open | ab 10.0-1 | ja | ab 10-1 | ab 20250509 |
+| Reflex-Layer für Vulkan-Spiele | nein | nein | ab 11-2 | ab 20260319 |
+| Shader Execution Reordering | ab 11.0-2 | ab 06.05.2026 | ab 11-1 | ab 20260429 |
+| Opacity Micromaps, ohne Schalter | nein | ab 22.05.2026 | ab 11-1 | ab 20260519 |
+| Wine HAGS | nicht belegt | nicht belegt | nicht belegt | nicht belegt |
+
+Video FG, lsfg-vk, Smooth Motion und TrueHDR sind Vulkan-Layer und hängen nicht von Proton ab. TrueHDR braucht zusätzlich eine HDR-Ausgabe, also Wine Wayland oder Gamescope. Bei Wine ohne Proton und bei anderen Proton-Fassungen lässt sich das meiste nicht prüfen. Linux-Versionen von Spielen nehmen keine DLSS-Vorgaben an. Dort wirken die Vulkan-Layer, Gamescope, MangoHud, GameMode und die DLSS-Anzeige für Super Resolution.
+
+### Einzelne Optionen
+
+- **FPS-Limit** gilt für DirectX-Spiele über DXVK und VKD3D-Proton. Mit Gamescope begrenzt stattdessen Gamescope das Bild, auch bei Vulkan- und Linux-Spielen.
+- **Gamescope** braucht eine Auflösung, sonst verwendet es 1280 × 720. Die Variablen des Profils gelten nur für das Spiel und nicht für Gamescope selbst. Wine Wayland bleibt in Gamescope aus.
+- **DLSS-Anzeige** wird im Prefix gespeichert. Nach dem Abschalten im Profil setzt der Profilstarter sie beim nächsten Start einmal zurück. Eine kopierte feste Startzeile kann das nicht.
+- **GE / CachyOS Upgrade** und **NVIDIA NGX Updater** erlauben immer auch die neueren Dateien für Super Resolution, Ray Reconstruction und Frame Generation. „–“ beim Modell lässt die Wahl des Spiels bestehen, auch dort, wo Proton sonst das neueste Modell setzen würde.
+- **Lossless Scaling · lsfg-vk** übernimmt mit einem Profilnamen dieses Profil aus der eigenen Konfiguration von lsfg-vk. Ohne Namen setzt die App nur den Faktor. Die Konfigurationsdatei samt Pfad zu Lossless Scaling wird dann nicht gelesen.
+- **TrueHDR** nimmt eine Spitzenhelligkeit von 400 bis 2000 Nits an. Werte früherer Profile außerhalb dieses Bereichs setzt die App auf die nächste Grenze.
+- **OptiScaler über Proton** lädt Proton selbst. **OptiScaler · selbst installiert** verwendet die Dateien im Spielordner. Für beides gelten die Regeln für Mods.
+- **Smooth Motion · SM86** startet mit **Im Spiel umschaltbar** ausgeschaltet. Umgeschaltet wird mit `smtoggle` aus dem Projekt.
+- **Neural Rendering** hat keine Modellauswahl. Laut NVIDIA nutzt derzeit kein Spiel diese Modelle.
+- Die Vorlage **Niedrige Latenz** schaltet DLSS Frame Generation ab. Reflex zusätzlich im Spielmenü einschalten. Das Reflex-Layer ist nur für Vulkan-Spiele nötig.
 
 ## Profilregeln
 
@@ -83,7 +126,7 @@ Andere Launcher benötigen die Werte in der eigenen Umgebung. Der Direktstart ei
 - Dateien ohne festgelegte Version stehen auf **Original des Spiels**. Beim Aktivieren holt der Manager diese Originale zurück, falls er sie vorher getauscht hat.
 - Profile speichern ihre Einstellungen mit Namen und einer Formatnummer. Profile aus 1.0.0-alpha.1 werden beim ersten Speichern umgestellt, die alte Datei bleibt mit der Endung `.alpha1.json` erhalten. Unbekannte Angaben, etwa aus einer neueren Version, schalten nur das betroffene Profil ab. Sein Inhalt bleibt in der Datei stehen.
 - Mehrere Fenster überschreiben sich nicht gegenseitig. Wurde dasselbe Profil inzwischen woanders geändert, fragt die App durch eine Meldung nach und speichert erst beim zweiten Versuch.
-- Für lokale DLL-Pins die Quelle **Lokale Spieldateien** wählen. GE/CachyOS-Upgrade und NGX-Updater sind alternative Quellen. Die verfügbaren Optionen hängen von der installierten Proton-Version ab.
+- Für lokale DLL-Pins die Quelle **Lokale Spieldateien** wählen. GE/CachyOS-Upgrade und NGX-Updater sind alternative Quellen.
 - Modus, SR- und RR-Modell sind getrennt. Auf RTX 20 und 30 mit K beginnen. Für die Wirksamkeitskontrolle den DLSS-Indikator im Spiel prüfen. Ein gesetzter Wert in der Startvorschau dokumentiert die Anforderung.
 - Nur einen Erzeuger für Zwischenbilder verwenden. Bei externen Verfahren das integrierte FG deaktivieren. DLSS FG benötigt passende Spielunterstützung, Smooth Motion oder VFG arbeiten auf dem fertigen Bild. DLSS Unlocked, OptiScaler, dlssg-open, SM86 und lsfg-vk erfordern eine passende externe Installation. Für Proxy-Mods den tatsächlich installierten Dateinamen wählen. Den internen Mod-Modus im zugehörigen Menü einstellen.
 - TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` lassen sich unter **System** gezielt aufrufen. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.

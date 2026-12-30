@@ -7,9 +7,9 @@ Die Vorabversion läuft auf Linux x86-64 mit Vulkan, Wayland oder X11 und glibc 
 Im Quellbaum startet `cargo run --locked` das Entwicklungsprogramm. `./packaging/package.sh --local` baut ein Paket unter `dist/`, das nur für den eigenen Rechner gedacht ist. Ohne `--local` bricht der Bau ab, wenn das Programm eine neuere glibc als 2.28 verlangt. Pakete zum Weitergeben entstehen deshalb in einer alten Umgebung, mit dem von Hand startbaren GitHub-Ablauf „Package“. Ein vorhandenes Archiv zusammen mit der Prüfsummendatei im gleichen Ordner prüfen, entpacken und den Installer im entpackten Ordner ausführen.
 
 ```sh
-sha256sum -c dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz.sha256
-tar -xzf dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz
-cd dlss-manager-1.0.0-alpha.2-linux-x86_64
+sha256sum -c dlss-manager-1.0.0-alpha.3-linux-x86_64.tar.gz.sha256
+tar -xzf dlss-manager-1.0.0-alpha.3-linux-x86_64.tar.gz
+cd dlss-manager-1.0.0-alpha.3-linux-x86_64
 ./install.sh
 ```
 

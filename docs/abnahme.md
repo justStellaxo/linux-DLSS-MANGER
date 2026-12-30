@@ -13,7 +13,7 @@ target/release/dlss-manager --version
 target/release/dlss-manager --diagnose
 target/release/dlss-manager --smoke-test
 ./packaging/package.sh --local
-./packaging/check-install.sh dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz --local
+./packaging/check-install.sh dlss-manager-1.0.0-alpha.3-linux-x86_64.tar.gz --local
 ```
 
 Der Fenstertest öffnet auf einem vorhandenen Desktop alle acht Seiten und schließt anschließend. `check-install.sh` prüft Installation, Update über eine ältere Version und Deinstallation in einem temporären Benutzerverzeichnis. Die regulären Tests verwenden temporäre Ordner, synthetische Spiele, Treiber und CSV-Daten. Zwei zusätzliche Tests laufen getrennt.

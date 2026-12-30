@@ -72,7 +72,7 @@ Kein Einrichtungsbefehl wurde bisher ausgeführt. Die Befehle stammen aus den Qu
 
 ## Paket
 
-`1.0.0-alpha.2` für Linux x86-64 besteht aus einem Archiv mit Benutzerinstaller und einer SHA-256-Prüfsumme. Es wird in einer alten Umgebung gebaut (manylinux_2_28), damit es auch auf älteren Systemen startet. Das Programm verlangt glibc 2.28. `packaging/check-glibc.sh` misst das bei jedem Bau und bricht oberhalb von 2.28 ab.
+`1.0.0-alpha.3` für Linux x86-64 besteht aus einem Archiv mit Benutzerinstaller und einer SHA-256-Prüfsumme. Es wird in einer alten Umgebung gebaut (manylinux_2_28), damit es auch auf älteren Systemen startet. Das Programm verlangt glibc 2.28. `packaging/check-glibc.sh` misst das bei jedem Bau und bricht oberhalb von 2.28 ab.
 
 `packaging/check-install.sh` prüft Installation, Update und Deinstallation in einem temporären Benutzerordner. Die Deinstallation behält Profile und Sicherungen. Sie löscht keine Daten, solange Spieldateien getauscht sind. Das Paket enthält keine NVIDIA-Dateien und keine Mods. Es wurde kein GitHub-Release erstellt.
 

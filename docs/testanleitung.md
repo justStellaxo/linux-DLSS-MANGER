@@ -18,9 +18,9 @@ Nimm kein Spiel, das du online spielst. Vor jedem Wechsel das Spiel beenden. Das
 Im Ordner mit den beiden Dateien ein Terminal öffnen und die Zeilen nacheinander ausführen, ohne `sudo`:
 
 ```sh
-sha256sum -c dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz.sha256
-tar -xzf dlss-manager-1.0.0-alpha.2-linux-x86_64.tar.gz
-cd dlss-manager-1.0.0-alpha.2-linux-x86_64
+sha256sum -c dlss-manager-1.0.0-alpha.3-linux-x86_64.tar.gz.sha256
+tar -xzf dlss-manager-1.0.0-alpha.3-linux-x86_64.tar.gz
+cd dlss-manager-1.0.0-alpha.3-linux-x86_64
 ./install.sh
 ```
 

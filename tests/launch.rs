@@ -101,6 +101,10 @@ impl Setup {
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_dlss-manager"));
         cmd.env("XDG_DATA_HOME", self.tmp.path())
+            .env("HOME", self.tmp.path())
+            .env("XDG_STATE_HOME", self.tmp.path().join("state"))
+            .env_remove("DXVK_NVAPI_LOG_LEVEL")
+            .env_remove("DXVK_NVAPI_LOG_PATH")
             .env("NOTIFY_LOG", self.tmp.path().join("message"))
             .env("PATH", self.tmp.path().join("bin"))
             .env_remove("DXVK_CONFIG")
@@ -131,6 +135,20 @@ impl Setup {
             report,
         }
     }
+}
+/// Records and logs of the runs so far, oldest first.
+fn runs(t: &Setup) -> Vec<(PathBuf, Value)> {
+    let folder = t.data.join("evidence").join(&t.id);
+    let mut dirs: Vec<_> = fs::read_dir(folder)
+        .map(|list| list.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|dir| {
+            let record = fs::read(dir.join("run.json")).unwrap();
+            (dir, serde_json::from_slice(&record).unwrap())
+        })
+        .collect()
 }
 fn limit() -> Value {
     json!({"schema":2,"fps":60})
@@ -346,7 +364,8 @@ fn umu_names_its_proton_by_variable() {
 #[test]
 fn game_variables_stay_out_of_gamescope() {
     let t = setup(json!({
-        "schema":2,"fg":"nv_vfg_vk","gamescope":true,"gamescope_width":1920,"gamescope_height":1080
+        "schema":2,"fg":"nv_vfg_vk","gamescope":true,"gamescope_width":1920,"gamescope_height":1080,
+        "logs":"off"
     }));
     let bin = t.tmp.path().join("bin");
     symlink("/usr/bin/env", bin.join("env")).unwrap();
@@ -382,4 +401,72 @@ fn indicator_is_turned_off_once() {
     t.run_command(&mut t.command()).blocked("Spielbefehl fehlt");
     assert_eq!(start().output, "started DLSSIndicator=0,DLSSGIndicator=0\n");
     assert_eq!(start().output, "started \n");
+}
+/// The evaluation of such a run is tested in src/launch.rs, with the same logs.
+#[test]
+fn a_run_gets_its_own_logs() {
+    let t = setup(json!({"schema":2,"sr":"K","fg":"nv_vfg_vk","wayland":true,"hud":true}));
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/evidence/nvapi64.log"
+    );
+    let write = "$DXVK_NVAPI_LOG_LEVEL\"\n/bin/cat \"$FIXTURE\" > \"$DXVK_NVAPI_LOG_PATH/nvapi64.log\"\n: \"";
+    let program = proton(&t, "proton-11.0-3", write);
+    let start = |set: &[(&str, &str)]| {
+        let mut cmd = t.command();
+        cmd.env("FIXTURE", fixture)
+            .env("SteamAppId", "570")
+            .envs(set.iter().copied())
+            .arg(&program)
+            .args(["waitforexitandrun", "/spiel/x.exe"]);
+        t.run_command(&mut cmd)
+    };
+    assert_eq!(start(&[]).output, "started info\n");
+    let (dir, record) = runs(&t).remove(0);
+    let log = fs::read_to_string(dir.join("nvapi64.log")).unwrap();
+    assert_eq!(log, fs::read_to_string(fixture).unwrap());
+    assert_eq!(record["profile"], "Demo");
+    assert_eq!(record["runner"]["kind"], "ValveProton");
+    assert_eq!(record["steam"], "570");
+    assert_eq!(record["programs"], json!(["x.exe"]));
+    assert_eq!(record["requested"]["NV_VFG_VK"], "1");
+    // Only wishes of the profile, and what was left out says why.
+    assert!(!record["requested"].to_string().contains("LOG"));
+    let skipped = record["skipped"].to_string();
+    assert!(skipped.contains("MangoHud: nicht angefordert, weil es nicht installiert ist"));
+    assert!(skipped.contains("Wine Wayland: nicht angefordert, weil Proton 11.0-3"));
+    assert_eq!(record["skipped"].as_array().unwrap().len(), 2);
+
+    // A log that is already set up stays as it is.
+    let own = t.tmp.path().join("own");
+    fs::create_dir(&own).unwrap();
+    start(&[("DXVK_NVAPI_LOG_PATH", own.to_str().unwrap())]);
+    let (dir, record) = runs(&t).remove(1);
+    assert!(own.join("nvapi64.log").exists() && !dir.join("nvapi64.log").exists());
+    assert_eq!(record["kept"]["DXVK_NVAPI_LOG_PATH"], json!(own));
+    for _ in 0..5 {
+        start(&[]);
+    }
+    assert_eq!(runs(&t).len(), 5);
+    assert!(!dir.exists());
+}
+#[test]
+fn logs_never_keep_a_game_from_starting() {
+    // No folder can be created here.
+    let t = setup(limit());
+    fs::write(t.data.join("evidence"), "").unwrap();
+    let r = t.run();
+    assert_eq!((r.started, r.outcome()), (true, "started"));
+    assert!(r.message.is_empty());
+    // A start that fails leaves no run behind, and neither does a profile without a wish.
+    let t = setup(limit());
+    t.run_command(t.command().arg("/nowhere/game"))
+        .blocked("/nowhere/game");
+    assert!(runs(&t).is_empty());
+    let t = setup(json!({"schema":2}));
+    assert_eq!(t.run().outcome(), "started");
+    assert!(runs(&t).is_empty());
+    let t = setup(json!({"schema":2,"fps":60,"logs":"off"}));
+    assert_eq!(t.run().output, "started limit=60\n");
+    assert!(runs(&t).is_empty());
 }

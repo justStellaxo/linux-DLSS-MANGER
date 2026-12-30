@@ -22,24 +22,24 @@ impl Game {
         }
     }
     fn begin(&self, requested: &Env) -> (PathBuf, Env) {
-        let argv = ["/proton", "run", "Z:\\games\\Game (x64).exe"].map(OsString::from);
-        let request = Request {
-            data: self.tmp.path(),
-            root: &self.root,
-            game: "Spiel",
-            profile: "Qualität",
+        let record = Record {
+            root: self.root.clone(),
+            profile: "Qualität".into(),
             level: Level::Detail,
-            requested,
-            argv: &argv,
+            requested: requested.clone(),
+            ..Default::default()
         };
-        let env = begin(&request, &|key| match key {
+        self.start(record)
+    }
+    fn start(&self, record: Record) -> (PathBuf, Env) {
+        let argv = ["/proton", "run", "Z:\\games\\Game (x64).exe"].map(OsString::from);
+        let begun = begin(self.tmp.path(), record, &argv, &|key| match key {
             "SteamAppId" => self.steam.map(Into::into),
             "XDG_STATE_HOME" => Some(self.tmp.path().join("state").into()),
             "HOME" => Some("/home/u".into()),
             _ => None,
         });
-        let env = env.unwrap().unwrap();
-        (PathBuf::from(&env["DXVK_NVAPI_LOG_PATH"]), env)
+        begun.unwrap().unwrap()
     }
     fn layer_log(&self, name: &str, text: &str) {
         let dir = self.tmp.path().join("state").join(name);
@@ -109,7 +109,7 @@ fn driver_settings_are_compared_by_id() {
         state(&r, "Frame-Generation-Anzeige im Spiel"),
         State::NoEvidence
     );
-    assert_eq!(state(&r, "DLSS-Upgrade durch Proton"), State::NoEvidence);
+    assert_eq!(state(&r, "GE / CachyOS Upgrade"), State::NoEvidence);
     let info = |what: &str| &r.findings.iter().find(|f| f.what == what).unwrap().value;
     assert_eq!(info("Grafikkarte"), "NVIDIA GeForce RTX 3080");
     assert_eq!(info("Treiber"), "620.73.04");
@@ -143,6 +143,57 @@ fn every_driver_setting_of_a_profile_is_known() {
         }
     }
     assert_eq!(names.len(), 18);
+    // Older builds get the same settings by number.
+    p.target_auto = true;
+    let settings = |version: &str| -> BTreeMap<u32, u32> {
+        let runner = support::tests::runner(crate::library::RunnerKind::ValveProton, version);
+        let plan = p.plan_for(&runner).unwrap();
+        let list = plan.env["DXVK_NVAPI_DRS_SETTINGS"].clone();
+        list.split(',')
+            .map(|item| {
+                let (key, value) = item.split_once('=').unwrap();
+                logs::drs(key, value).unwrap_or_else(|| panic!("{item}"))
+            })
+            .collect()
+    };
+    let new = settings("proton-11.0-3");
+    assert_eq!(new.len(), 17);
+    assert_eq!(settings("proton-10.0-4"), new);
+    assert_eq!(settings("proton-10.0-1"), new);
+    let target = "NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE";
+    assert_eq!(logs::drs(target, "auto"), Some((0x10cf4125, 0x100_0000)));
+    assert_eq!(
+        logs::drs("0x10CF4125", "16777216"),
+        logs::drs(target, "auto")
+    );
+    assert_eq!(logs::text(0x10cf4125, 0x100_0000), "automatisch");
+    assert_eq!(
+        logs::drs("0x10308298", "4"),
+        logs::drs("NGX_DLSSG_MODE", "dynamic")
+    );
+    let preset = "NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION";
+    for (number, letter) in [("11", "K"), ("12", "L"), ("13", "M")] {
+        let (id, value) = logs::drs(preset, number).unwrap();
+        assert_eq!(logs::text(id, value), letter);
+        assert_eq!(
+            logs::drs(preset, &format!("render_preset_{letter}")),
+            Some((id, value))
+        );
+    }
+    assert_eq!(logs::drs("0x1", "0x2"), Some((1, 2)));
+    assert_eq!(logs::name(1), "Treibervorgabe 0x1");
+    for (key, value) in [
+        ("0x", "1"),
+        ("0xg", "1"),
+        ("NGX_NEW", "1"),
+        (target, "x"),
+        (preset, "auto"),
+    ] {
+        assert_eq!(logs::drs(key, value), None, "{key}={value}");
+    }
+    // The largest value a log can contain.
+    assert_eq!(logs::text(0x104d6667, u32::MAX), u32::MAX.to_string());
+    assert_eq!(logs::text(0x104d6667, 3), "3 (Faktor 4×)");
     let value = |k, v| logs::drs(k, v).unwrap().1;
     assert_eq!(value("NGX_DLSSG_MODE", "off"), 1);
     assert_eq!(value("NGX_DLSSG_MODE", "dynamic"), 4);
@@ -415,41 +466,206 @@ fn unreadable_folders_are_reported() {
 
 #[test]
 fn variables_respect_the_user_and_the_container() {
-    let tmp = tempfile::tempdir().unwrap();
+    let game = Game::new();
+    let tmp = game.tmp.path();
+    let record = |level, requested| Record {
+        root: game.root.clone(),
+        level,
+        requested,
+        ..Default::default()
+    };
     let requested = env(&[("NVPRESENT_ENABLE_SMOOTH_MOTION", "1")]);
     let argv = [OsString::from("./game")];
-    let mut request = Request {
-        data: tmp.path(),
-        root: Path::new("/g"),
-        game: "g",
-        profile: "p",
-        level: Level::Basic,
-        requested: &requested,
-        argv: &argv,
-    };
     let user = |key: &str| (key == "DXVK_NVAPI_LOG_PATH").then(|| OsString::from("/own"));
-    let env = begin(&request, &user).unwrap().unwrap();
-    assert!(!env.contains_key("DXVK_NVAPI_LOG_PATH"));
-    assert_eq!(env["DXVK_NVAPI_LOG_LEVEL"], "info");
-    assert!(!env.contains_key("NVPRESENT_LOG_LEVEL"));
-    request.level = Level::Off;
-    assert!(begin(&request, &user).unwrap().is_none());
-    request.level = Level::Basic;
-    let nothing = Env::new();
-    request.requested = &nothing;
-    assert!(begin(&request, &user).unwrap().is_none());
+    let start = |r| begin(tmp, r, &argv, &user).unwrap();
+    let (_, set) = start(record(Level::Basic, requested.clone())).unwrap();
+    assert!(!set.contains_key("DXVK_NVAPI_LOG_PATH"));
+    assert_eq!(set["DXVK_NVAPI_LOG_LEVEL"], "info");
+    assert!(!set.contains_key("NVPRESENT_LOG_LEVEL"));
+    assert_eq!(game.report(0).record.kept, env(&[(NVAPI_PATH, "/own")]));
+    assert!(start(record(Level::Off, requested.clone())).is_none());
+    assert!(start(record(Level::Basic, Env::new())).is_none());
 
-    request.requested = &requested;
+    let mut record = record(Level::Basic, requested);
     let share =
         |key: &str| (key == "PRESSURE_VESSEL_FILESYSTEMS_RW").then(|| OsString::from("/hdd"));
     let dir = Path::new("/data/evidence/1");
-    let env = variables(&request, dir, &share).unwrap();
+    let set = variables(&mut record, dir, &share).unwrap();
     assert_eq!(
-        env["PRESSURE_VESSEL_FILESYSTEMS_RW"],
+        set["PRESSURE_VESSEL_FILESYSTEMS_RW"],
         "/hdd:/data/evidence/1"
     );
     assert!(shared_with_container(dir, Some(Path::new("/data"))));
     assert!(!shared_with_container(dir, Some(Path::new("/"))));
     assert!(shared_with_container(Path::new("/home/u/x"), None));
     assert_eq!(programs(&argv), ["game"]);
+}
+
+fn reason<'a>(report: &'a Report, what: &str) -> &'a Reason {
+    let check = report.checks.iter().find(|c| c.what == what);
+    &check
+        .unwrap_or_else(|| panic!("{what}: {:?}", report.checks))
+        .reason
+}
+
+#[test]
+fn a_log_that_the_user_redirects_is_named() {
+    let game = Game::new();
+    for (argv, key) in [
+        ("DXVK_NVAPI_LOG_PATH=/own", NVAPI_PATH),
+        ("DXVK_NVAPI_LOG_LEVEL=none", NVAPI_LEVEL),
+    ] {
+        let record = Record {
+            root: game.root.clone(),
+            requested: drs(SR),
+            ..Default::default()
+        };
+        // Set in the start options, between the launcher and the game.
+        let argv = ["env", argv, "/proton", "run", "a.exe"].map(OsString::from);
+        let (_, set) = begin(game.tmp.path(), record, &argv, &|_| None)
+            .unwrap()
+            .unwrap();
+        assert!(!set.contains_key(key));
+        let r = game.report(0);
+        assert_eq!(state(&r, SR_NAME), State::NoEvidence);
+        let reason = reason(&r, SR_NAME);
+        assert!(reason.text.contains(key) && reason.help.contains("entfernen"));
+    }
+}
+
+#[test]
+fn linux_games_have_no_dxvk_nvapi_log() {
+    let game = Game::new();
+    let record = Record {
+        root: game.root.clone(),
+        runner: Runner::native(),
+        requested: env(&[("__NGX_SHOW_INDICATOR", "1024"), ("NV_VFG_VK", "1")]),
+        skipped: vec!["DLSS-Vorgaben: nicht angefordert, weil …".into()],
+        ..Default::default()
+    };
+    let (_, set) = game.start(record);
+    assert!(set.is_empty(), "{set:?}");
+    game.layer_log("nv-vfg-vk", &dated(VFG, 1));
+    let r = game.report(0);
+    assert_eq!(state(&r, "Video FG"), State::Confirmed);
+    assert_eq!(state(&r, "DLSS-Anzeige im Spiel"), State::NoEvidence);
+    assert!(r.sources.iter().all(|s| s.name != "DXVK-NVAPI"));
+    assert_eq!(r.record.skipped.len(), 1);
+
+    // An old Proton has one, but without the lines about driver settings.
+    let old = support::tests::runner(crate::library::RunnerKind::ValveProton, "proton-9.0-4");
+    assert!(!has_nvapi(&old));
+    assert!(has_nvapi(&Runner::default()));
+    // Only left out options are a run worth showing, too.
+    let record = Record {
+        root: game.root.clone(),
+        runner: old,
+        skipped: vec!["x".into()],
+        ..Default::default()
+    };
+    let (_, set) = game.start(record);
+    let r = game.report(0);
+    assert!(set.is_empty() && r.checks.is_empty() && r.sources.is_empty());
+}
+
+#[test]
+fn every_open_entry_says_why_and_what_helps() {
+    use crate::library::RunnerKind;
+    let game = Game::new();
+    let mut seen = 0;
+    for runner in [
+        Runner::default(),
+        Runner::native(),
+        support::tests::runner(RunnerKind::GeProton, "GE-Proton11-20"),
+        support::tests::runner(RunnerKind::ValveProton, "proton-9.0-4"),
+    ] {
+        for fg in 0..profile::FG.len() {
+            for hdr in 0..profile::HDR.len() {
+                for gamescope in [false, true] {
+                    let p = profile::Profile {
+                        fg,
+                        hdr,
+                        gamescope,
+                        sr: 2,
+                        fps: 60,
+                        hud: true,
+                        gamemode: true,
+                        nvapi: true,
+                        indicator: true,
+                        reflex: true,
+                        hags: true,
+                        ser: true,
+                        nvk: true,
+                        log: true,
+                        wayland: true,
+                        streamline: true,
+                        runtime: 1 + fg % 2,
+                        sl_upgrade: fg < 6,
+                        vfg_quality: 1,
+                        contrast: 1,
+                        middle_grey: 40,
+                        sm86_toggle: gamescope,
+                        lsfg_profile: if gamescope { "a".into() } else { String::new() },
+                        ..Default::default()
+                    };
+                    let plan = p.plan_for(&runner).unwrap();
+                    let record = Record {
+                        root: game.root.clone(),
+                        runner: runner.clone(),
+                        requested: plan.env,
+                        wrappers: plan.wrappers,
+                        ..Default::default()
+                    };
+                    for c in compare::compare(&record, &[], &[]) {
+                        seen += 1;
+                        assert_eq!(c.state, State::NoEvidence);
+                        assert!(
+                            !c.reason.text.is_empty() && !c.reason.help.is_empty(),
+                            "{c:?}"
+                        );
+                        // A name of its own for everything, not the variable.
+                        assert!(!c.what.contains('_') && !c.wanted.contains('_'), "{c:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 1000);
+}
+
+#[test]
+fn layer_values_are_compared() {
+    let game = Game::new();
+    game.begin(&env(&[("NV_VFG_VK", "1"), ("NV_VFG_VK_QUALITY", "high")]));
+    game.layer_log("nv-vfg-vk", &dated(VFG, 1));
+    let r = game.report(0);
+    assert_eq!(state(&r, "Video FG, Qualität"), State::Contradicted);
+    assert!(reason(&r, "Video FG, Qualität").text.contains("Mittel"));
+    game.begin(&env(&[
+        ("NV_HDR_VK", "1"),
+        ("NV_HDR_VK_CONTRAST", "0"),
+        ("NV_HDR_VK_MIDDLE_GREY", "44"),
+    ]));
+    game.layer_log("nv-hdr-vk", &dated(HDR, 1));
+    let r = game.report(0);
+    assert_eq!(state(&r, "TrueHDR, Kontrast"), State::Confirmed);
+    assert_eq!(state(&r, "TrueHDR, Mittelgrau"), State::Contradicted);
+}
+
+#[test]
+fn old_runs_make_room() {
+    let game = Game::new();
+    let (first, _) = game.begin(&drs(SR));
+    let big = fs::File::create(first.join("nvpresent.log")).unwrap();
+    big.set_len(BUDGET + 1).unwrap();
+    // The start itself never fails because of it, and the newest run is not touched.
+    let (second, _) = game.begin(&drs(SR));
+    assert!(!first.exists() && second.exists());
+    let big = fs::File::create(second.join("nvapi64.log")).unwrap();
+    big.set_len(BUDGET / 2).unwrap();
+    let (third, _) = game.begin(&drs(SR));
+    assert!(second.exists() && third.exists());
+    // A folder without a record is a start that broke off.
+    fs::create_dir(third.parent().unwrap().join("9999999999999-1-00")).unwrap();
+    assert_eq!(game.report(0).total, 2);
 }

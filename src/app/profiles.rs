@@ -10,6 +10,8 @@ use crate::{
     profile::{self, Profile},
 };
 use std::{
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -359,6 +361,8 @@ fn advanced_options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
     ] {
         flag(ui, on, label, text);
     }
+    ui.add_space(8.);
+    evidence::level(ui, &mut p.logs);
     ui.add_space(8.);
     ui.strong("Experimentell");
     for (on, label, text) in [
@@ -756,6 +760,19 @@ fn activation_card(
         }
     });
 }
+/// The file to start this program by. Linux adds " (deleted)" to the path once an update has replaced
+/// the file, and the new one has the path without it.
+fn program_file(reported: PathBuf) -> Option<PathBuf> {
+    if reported.exists() {
+        return reported.is_file().then_some(reported);
+    }
+    let path = reported
+        .as_os_str()
+        .as_bytes()
+        .strip_suffix(b" (deleted)")?;
+    let path = PathBuf::from(OsStr::from_bytes(path));
+    path.is_file().then_some(path)
+}
 fn start_card(
     ui: &mut Ui,
     g: &Game,
@@ -777,7 +794,13 @@ fn start_card(
     {
         ui.ctx().copy_text(preview.into())
     }
-    let app = std::env::current_exe()?;
+    let Some(app) = std::env::current_exe().ok().and_then(program_file) else {
+        ui.colored_label(
+            Color32::YELLOW,
+            "Die Programmdatei liegt nicht mehr an ihrem Platz, deshalb bitte DLSS Manager schließen und neu öffnen.",
+        );
+        return Ok(());
+    };
     let quoted = app.to_string_lossy().replace('\'', "'\"'\"'");
     let starter = format!("'{quoted}' --run {}", profile::id(&g.root));
     if g.steam.is_some() || g.shortcut.is_some() {
@@ -900,6 +923,31 @@ impl Direct {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starter_survives_an_update_of_the_program() {
+        let t = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = t.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let gone = |path: &Path| PathBuf::from(format!("{} (deleted)", path.display()));
+        let app = file("bin/dlss-manager");
+        assert_eq!(program_file(app.clone()), Some(app.clone()));
+        assert_eq!(program_file(gone(&app)), Some(app));
+        // Names that really end like this.
+        for name in ["tools (deleted)/dlss-manager", "bin/other (deleted)"] {
+            let app = file(name);
+            assert_eq!(program_file(app.clone()), Some(app.clone()));
+            assert_eq!(program_file(gone(&app)), Some(app));
+        }
+        let missing = t.path().join("bin/missing");
+        assert_eq!(program_file(gone(&missing)), None);
+        assert_eq!(program_file(missing), None);
+        assert_eq!(program_file(gone(&t.path().join("bin"))), None);
+        assert_eq!(program_file(t.path().into()), None);
+    }
     #[test]
     fn direct_start_uses_the_launchers_proton_or_none() {
         let t = tempfile::tempdir().unwrap();

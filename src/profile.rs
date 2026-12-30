@@ -1,5 +1,6 @@
 use crate::{
     catalog,
+    evidence::Level,
     library::{Runner, RunnerKind},
     storage,
 };
@@ -203,6 +204,8 @@ pub struct Profile {
     pub gamescope_fullscreen: bool,
     pub hud: bool,
     pub log: bool,
+    /// How much the start writes for the page about the last run.
+    pub logs: Level,
     pub wayland: bool,
     pub dlls: BTreeMap<PathBuf, String>,
 }
@@ -249,6 +252,7 @@ impl Default for Profile {
             gamescope_fullscreen: false,
             hud: false,
             log: false,
+            logs: Level::default(),
             wayland: false,
             dlls: BTreeMap::new(),
         }
@@ -303,6 +307,10 @@ impl Profile {
                 .with_context(|| format!("Unbekannter Wert {raw} für „{field}“"))?;
             *raw = index.into();
         }
+        if let Some(raw) = v.get("logs") {
+            Level::deserialize(raw)
+                .with_context(|| format!("Unbekannter Wert {raw} für „logs“"))?;
+        }
         let known = Profile::serialize(&Self::default(), serde_json::value::Serializer)?;
         if let Some(field) = v.keys().find(|k| known.get(k.as_str()).is_none()) {
             bail!("Unbekannte Einstellung „{field}“, vermutlich aus einer neueren Version")
@@ -335,6 +343,8 @@ pub struct Plan {
     pub wrappers: Vec<String>,
     /// One sentence per option that was left out for this runner.
     pub notes: Vec<String>,
+    /// The same options for the page about the run, which must not call them ineffective.
+    pub skipped: Vec<String>,
     /// Options for which nothing says whether this runner supports them.
     pub unsure: Vec<&'static str>,
 }
@@ -503,9 +513,9 @@ impl Builder<'_> {
                 true
             }
             Support::TooOld | Support::No => {
-                self.plan
-                    .notes
-                    .push(support::conflict(feature, self.runner));
+                let (now, later) = (support::conflict, support::skipped);
+                self.plan.notes.push(now(feature, self.runner));
+                self.plan.skipped.push(later(feature, self.runner));
                 false
             }
         }
@@ -630,6 +640,9 @@ impl Profile {
             if self.runtime != 1 {
                 b.plan.notes.push(
                     "Streamline-Upgrade · ohne Wirkung, Proton tauscht Streamline nur zusammen mit DLSS. Es hilft die Quelle „GE / CachyOS Upgrade“.".into(),
+                );
+                b.plan.skipped.push(
+                    "Streamline-Upgrade: nicht angefordert, weil Proton Streamline nur zusammen mit DLSS tauscht. Es hilft die Quelle „GE / CachyOS Upgrade“.".into(),
                 )
             } else if b.want(Feature::StreamlineUpgrade) {
                 b.on("PROTON_STREAMLINE_UPGRADE")
@@ -839,6 +852,9 @@ impl Profile {
             if self.gamescope {
                 b.plan.notes.push(
                     "Wine Wayland · bleibt aus, weil Spiele in Gamescope über XWayland laufen. Zum Nutzen Gamescope abschalten.".into(),
+                );
+                b.plan.skipped.push(
+                    "Wine Wayland: nicht angefordert, weil Spiele in Gamescope über XWayland laufen. Zum Nutzen Gamescope abschalten.".into(),
                 )
             } else if b.want(Feature::Wayland) {
                 b.on(WAYLAND)
@@ -1015,6 +1031,7 @@ mod tests {
             hdr: 3,
             mode: 1,
             proxy: 2,
+            logs: Level::Detail,
             ..Default::default()
         };
         let v = serde_json::to_value(&p).unwrap();
@@ -1022,15 +1039,27 @@ mod tests {
         assert_eq!(v["sr"], "K");
         assert_eq!(v["fg"], "smooth_motion_sm86");
         assert_eq!(v["rr_mode"], "default");
+        assert_eq!(v["logs"], "detail");
         assert_eq!(serde_json::from_value::<Profile>(v).unwrap(), p);
-        let old = serde_json::json!({"sr":2,"fg":9,"hdr":3,"mode":1,"proxy":2});
-        assert_eq!(serde_json::from_value::<Profile>(old).unwrap(), p);
+        // Neither alpha.1 nor the first files with names know the field `logs`.
+        let p = Profile {
+            logs: Level::Basic,
+            ..p
+        };
+        for old in [
+            serde_json::json!({"sr":2,"fg":9,"hdr":3,"mode":1,"proxy":2}),
+            serde_json::json!({"schema":2,"sr":"K","fg":"smooth_motion_sm86","hdr":"off","mode":"balanced","proxy":"winmm"}),
+        ] {
+            assert_eq!(serde_json::from_value::<Profile>(old).unwrap(), p);
+        }
     }
     #[test]
     fn unknown_values_are_refused_instead_of_replaced() {
         for v in [
             serde_json::json!({"schema":2,"sr":"Z"}),
             serde_json::json!({"schema":2,"sr":2}),
+            serde_json::json!({"schema":2,"logs":"loud"}),
+            serde_json::json!({"schema":2,"logs":1}),
             serde_json::json!({"schema":2,"future_option":"high"}),
             serde_json::json!({"schema":3}),
             serde_json::json!({"fg":10}),
@@ -1172,6 +1201,13 @@ mod tests {
             )
         }
         assert_eq!(plan.unsure, ["Wine HAGS"]);
+        // Every option that was left out also has its sentence for the page about the run.
+        assert_eq!(plan.skipped.len(), plan.notes.len());
+        assert!(
+            plan.skipped
+                .iter()
+                .all(|s| s.contains(": nicht angefordert, weil ") && !s.contains("ohne Wirkung"))
+        );
         let plan = all.plan_for(&Runner::native()).unwrap();
         let keys: Vec<_> = plan.env.keys().map(String::as_str).collect();
         assert_eq!(keys, ["__NGX_SHOW_INDICATOR"]);

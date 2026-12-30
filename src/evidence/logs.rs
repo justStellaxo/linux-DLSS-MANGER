@@ -322,6 +322,8 @@ const DRS: [(&str, u32, &str); 18] = [
 ];
 const LATEST: u32 = 0x00ff_ffff;
 const FG_MODE: u32 = 0x10308298;
+const TARGET: u32 = 0x10cf4125;
+const TARGET_AUTO: u32 = 0x0100_0000;
 const FG_MODES: [&str; 5] = ["disabled", "off", "on", "auto", "dynamic"];
 
 pub fn name(id: u32) -> String {
@@ -329,9 +331,12 @@ pub fn name(id: u32) -> String {
         .find(|d| d.1 == id)
         .map_or_else(|| format!("Treibervorgabe 0x{id:x}"), |d| d.2.into())
 }
-/// Id and number of a setting as `DXVK_NVAPI_DRS_SETTINGS` names it.
+/// Id and number of a setting as `DXVK_NVAPI_DRS_SETTINGS` names it. Both may also be numbers.
 pub fn drs(key: &str, value: &str) -> Option<(u32, u32)> {
-    let id = DRS.iter().find(|d| d.0.eq_ignore_ascii_case(key))?.1;
+    let id = match DRS.iter().find(|d| d.0.eq_ignore_ascii_case(key)) {
+        Some(d) => d.1,
+        None => number(key)?,
+    };
     let value = value.to_ascii_lowercase();
     let number = if let Some(preset) = value.strip_prefix("render_preset_") {
         match preset.as_bytes() {
@@ -343,16 +348,22 @@ pub fn drs(key: &str, value: &str) -> Option<(u32, u32)> {
         && let Some(mode) = FG_MODES.iter().position(|m| *m == value)
     {
         mode as u32
-    } else if let Some(digits) = value.strip_prefix("0x") {
-        hex(digits)?
     } else {
         match value.as_str() {
             "off" => 0,
             "on" => 1,
-            digits => digits.parse().ok()?,
+            "auto" if id == TARGET => TARGET_AUTO,
+            digits => self::number(digits)?,
         }
     };
     Some((id, number))
+}
+/// As `parsedword` in src/util/util_string.cpp of DXVK-NVAPI reads it.
+fn number(text: &str) -> Option<u32> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(digits) => hex(digits),
+        None => text.parse().ok(),
+    }
 }
 pub fn text(id: u32, value: u32) -> String {
     let Some((key, _, _)) = DRS.iter().find(|d| d.1 == id) else {
@@ -378,6 +389,8 @@ pub fn text(id: u32, value: u32) -> String {
             .map_or(value.to_string(), |n| n.to_string());
     }
     match value {
+        TARGET_AUTO if id == TARGET => "automatisch".into(),
+        1..=5 if key.contains("MULTI_FRAME_COUNT") => format!("{value} (Faktor {}×)", value + 1),
         _ if key.ends_with("RATIO") => format!("{value} %"),
         0 if key.ends_with("OVERRIDE") => "aus".into(),
         1 if key.ends_with("OVERRIDE") => "an".into(),
@@ -390,6 +403,8 @@ pub struct Layer {
     /// Also the folder below `$XDG_STATE_HOME`.
     pub name: &'static str,
     pub switch: &'static str,
+    /// The project's own program, offered on the page "System".
+    pub tool: &'static str,
     prefix: &'static str,
     done: &'static str,
     refused: &'static str,
@@ -413,14 +428,19 @@ pub struct Layer {
 pub const VFG: Layer = Layer {
     name: "nv-vfg-vk",
     switch: "NV_VFG_VK",
+    tool: "nvvfg",
     prefix: "nvvfg[",
     done: " with frame generation",
     refused: " without frame generation, reason=",
-    values: &[("multiplier", "NV_VFG_VK_MULTIPLIER", "Video FG, Faktor")],
+    values: &[
+        ("multiplier", "NV_VFG_VK_MULTIPLIER", "Video FG, Faktor"),
+        ("quality", "NV_VFG_VK_QUALITY", "Video FG, Qualität"),
+    ],
 };
 pub const HDR: Layer = Layer {
     name: "nv-hdr-vk",
     switch: "NV_HDR_VK",
+    tool: "nvhdr",
     prefix: "nvhdr[",
     done: " converted to HDR10",
     refused: " left as it is, reason=",
@@ -431,6 +451,12 @@ pub const HDR: Layer = Layer {
             "TrueHDR, Spitzenhelligkeit",
         ),
         ("saturation", "NV_HDR_VK_SATURATION", "TrueHDR, Sättigung"),
+        ("contrast", "NV_HDR_VK_CONTRAST", "TrueHDR, Kontrast"),
+        (
+            "middle_grey",
+            "NV_HDR_VK_MIDDLE_GREY",
+            "TrueHDR, Mittelgrau",
+        ),
     ],
 };
 
@@ -584,7 +610,7 @@ fn report(p: Process, layer: &Layer, source: &Path, out: &mut Vec<Finding>) {
     };
     for (var, what, value) in p.values {
         let fact = Fact::Value(var, value.clone());
-        add(fact, what, value, p.start, Confidence::Applied);
+        add(fact, what, shown(&value), p.start, Confidence::Applied);
     }
     let on = Fact::Switch(layer.switch, true);
     let off = Fact::Switch(layer.switch, false);
@@ -636,6 +662,16 @@ fn report(p: Process, layer: &Layer, source: &Path, out: &mut Vec<Finding>) {
     };
     let what = format!("{} in {}", layer.name, p.game);
     add(fact, &what, value, time, confidence);
+}
+/// The names the profile page uses for the quality of Video FG. Everything else stays as it is.
+pub fn shown(value: &str) -> String {
+    match value {
+        "low" => "Niedrig",
+        "medium" => "Mittel",
+        "high" => "Hoch",
+        _ => value,
+    }
+    .into()
 }
 const LOADED: &str = "Layer geladen, keine Bildausgabe protokolliert";
 

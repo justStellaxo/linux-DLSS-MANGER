@@ -346,20 +346,38 @@ fn offers(rule: &Rule) -> Vec<String> {
 }
 /// One entry per option that stays without effect.
 pub fn conflict(feature: Feature, r: &Runner) -> String {
-    let rule = rule(feature);
-    let label = rule.label;
+    let title = title(r);
+    let reason = match check(feature, r) {
+        _ if r.kind == RunnerKind::Native => "das Spiel läuft als Linux-Version".into(),
+        Support::TooOld => format!("{title} ist dafür zu alt"),
+        _ => format!("{title} bietet das nicht"),
+    };
+    let label = rule(feature).label;
+    format!("{label} · ohne Wirkung, {reason}. {}", help(feature, r))
+}
+/// The same about a start that already took place.
+pub fn skipped(feature: Feature, r: &Runner) -> String {
+    let title = title(r);
+    let reason = match check(feature, r) {
+        _ if r.kind == RunnerKind::Native => "das Spiel als Linux-Version läuft".into(),
+        Support::TooOld => format!("{title} dafür zu alt ist"),
+        _ => format!("{title} das nicht bietet"),
+    };
+    let label = rule(feature).label;
+    format!(
+        "{label}: nicht angefordert, weil {reason}. {}",
+        help(feature, r)
+    )
+}
+fn help(feature: Feature, r: &Runner) -> String {
     if r.kind == RunnerKind::Native {
-        let help = match feature {
+        return match feature {
             Feature::FrameLimit | Feature::NativeHdr => "Stattdessen Gamescope einschalten.",
             _ => "Nötig ist die Windows-Version des Spiels mit Proton.",
-        };
-        return format!("{label} · ohne Wirkung, das Spiel läuft als Linux-Version. {help}");
+        }
+        .into();
     }
-    let reason = match check(feature, r) {
-        Support::TooOld => "ist dafür zu alt",
-        _ => "bietet das nicht",
-    };
-    let mut help = offers(rule);
+    let mut help = offers(rule(feature));
     if matches!(
         feature,
         Feature::NativeHdr | Feature::TrueHdr | Feature::FrameLimit | Feature::FrameLimit12
@@ -371,10 +389,7 @@ pub fn conflict(feature: Feature, r: &Runner) -> String {
         Some((last, first)) => format!("{} oder {last}", first.join(", ")),
         None => "ein anderer Runner".into(),
     };
-    format!(
-        "{label} · ohne Wirkung, {} {reason}. Es hilft {help}.",
-        title(r)
-    )
+    format!("Es hilft {help}.")
 }
 
 #[cfg(test)]
@@ -525,6 +540,12 @@ pub mod tests {
             conflict(Feature::Overrides, &old),
             "DLSS-Vorgaben für Modus, Modell und Frame Generation · ohne Wirkung, Proton 9.0-4 ist dafür zu alt. Es hilft Proton ab 10.0-1, GE-Proton ab 9-26 oder CachyOS-Proton ab 20250227."
         );
+        assert_eq!(
+            skipped(Feature::Reflex, &old),
+            "Reflex-Layer für Vulkan-Spiele: nicht angefordert, weil Proton 9.0-4 das nicht bietet. Es hilft GE-Proton ab 11-2 oder CachyOS-Proton ab 20260319."
+        );
+        assert!(skipped(Feature::Overrides, &old).contains("weil Proton 9.0-4 dafür zu alt ist."));
+        assert!(skipped(Feature::Overrides, &Runner::native()).contains("als Linux-Version läuft"));
         let text = conflict(
             Feature::NativeHdr,
             &runner(ValveProton, "experimental-11.0-20261221"),

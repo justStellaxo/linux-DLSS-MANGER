@@ -200,6 +200,28 @@ Video FG, lsfg-vk, Smooth Motion und TrueHDR sind Vulkan-Layer und hängen nicht
 - **Neural Rendering** hat keine Modellauswahl. Laut NVIDIA nutzt derzeit kein Spiel diese Modelle.
 - Die Vorlage **Niedrige Latenz** schaltet DLSS Frame Generation ab. Reflex zusätzlich im Spielmenü einschalten. Das Reflex-Layer ist nur für Vulkan-Spiele nötig.
 
+## Letzter Lauf
+
+Ein Profil fordert Einstellungen an. Ob sie angekommen sind, zeigen oft die Protokolle von DXVK-NVAPI und der Vulkan-Layer. Der Profilstarter legt sie für jeden Lauf in einem eigenen Ordner ab. **Spiele → Letzter Lauf** wertet sie aus und nennt Datum, Runner und Profil. Dazu das Spiel einmal mit aktivem Profil über den Profilstarter starten. Die feste Zeile aus **Startoptionen kopieren** zeichnet nichts auf.
+
+| Anzeige | Bedeutung |
+|---|---|
+| **Im Protokoll bestätigt** | Die Einstellung kam an. Bei DLSS-Vorgaben hat das Spiel oder DLSS den Wert abgefragt und genau diesen bekommen. |
+| **Protokoll widerspricht** | Im Protokoll steht ein anderer Wert, eine Ablehnung oder eine fehlende Vorgabe. |
+| **Nicht feststellbar** | Es gibt keinen Nachweis. Darunter stehen der Grund und was weiterhilft. Das heißt nicht, dass die Option unwirksam war. |
+| **Weggelassen** | Der Profilstarter hat die Option nicht angefordert, zum Beispiel weil die Proton-Version dafür zu alt ist. |
+
+- Beim Zeigen mit der Maus auf einen belegten Eintrag erscheinen Datei und Uhrzeit. **Quellen und weitere Angaben** zeigt alle ausgewerteten Protokolle, dazu Grafikkarte und Treiber, sofern sie darin stehen.
+- Ein Protokoll sagt nichts über Bildqualität und Leistung. Dafür gibt es die [Messungen](#messungen).
+- Viele Spiele fragen DLSS-Vorgaben erst ab, wenn eine Szene geladen ist. Danach **Neu auswerten** wählen, das geht auch bei laufendem Spiel.
+- Für Smooth Motion hebt die App das Protokoll nur auf, weil NVIDIA seinen Aufbau nicht beschreibt. Für FPS-Limit, HDR durch Proton, Wine Wayland, lsfg-vk und OptiScaler gibt es kein Protokoll, das die App auswerten kann.
+- Linux-Versionen von Spielen verwenden kein DXVK-NVAPI. Dort lassen sich nur nv-vfg-vk und nv-hdr-vk auswerten.
+- Ist `DXVK_NVAPI_LOG_LEVEL`, `DXVK_NVAPI_LOG_PATH`, `NVPRESENT_LOG_FILE` oder `NVPRESENT_LOG_LEVEL` schon gesetzt, bleibt der Wert unverändert. Die Seite nennt ihn unter **Quellen und weitere Angaben**. Liegt das Protokoll deshalb an anderer Stelle, wertet die App es nicht aus.
+
+Wie viel geschrieben wird, bestimmt im Profil **Erweitert → Protokoll beim Start**. **Kurz** ist die Vorgabe und schreibt nur wenige Zeilen. **Ausführlich** schaltet zusätzlich NVIDIAs Fehlersuche für Smooth Motion ein und kann Leistung kosten. Mit **Aus** wird kein Lauf aufgezeichnet.
+
+Je Spiel bleiben höchstens fünf Läufe erhalten. Belegen die älteren zusammen mehr als 64 MB, löscht der nächste Start die ältesten davon. Von sehr großen Protokollen wertet die App nur Anfang und Ende aus. Die Dateien liegen im Datenordner unter `evidence/`, sind nur für den eigenen Benutzer lesbar und bleiben auf dem Rechner. Lässt sich der Ordner nicht anlegen oder antwortet das Laufwerk nicht innerhalb einer Sekunde, startet das Spiel ohne Protokoll.
+
 ## Profilregeln
 
 - Jede Installation hat eigene benannte Profile. Die globale Vorgabe gilt für neue Installationen ohne gespeicherte Profile. Lokale Dateipfade bleiben auf das Spiel beschränkt.
@@ -293,7 +315,7 @@ Die FPS je Lauf ergeben sich aus der mittleren Frametime. Das 1%-Low verwendet d
 
 ## Sicherungen und Daten
 
-Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerliste, Profile, Messdaten, Sicherungen und der letzte Startbericht je Spiel. Diese Daten gehören zum Benutzer. Sicherungen können proprietäre Originaldateien enthalten. Nicht weitergeben oder ins Repository einchecken.
+Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerliste, Profile, Messdaten, Sicherungen, der letzte Startbericht und die Protokolle der letzten Läufe je Spiel. Diese Daten gehören zum Benutzer. Sicherungen können proprietäre Originaldateien enthalten. Nicht weitergeben oder ins Repository einchecken.
 
 Für die Rückkehr zum Original genügt es meist, ein Profil ohne DLL-Auswahl zu aktivieren. Einzelne Wechsel lassen sich unter **Sicherungen** zurücknehmen. Bei mehreren Wechseln derselben Datei zuerst die jüngste Sicherung wiederherstellen. Die App nennt sie, falls eine ältere gewählt wurde.
 

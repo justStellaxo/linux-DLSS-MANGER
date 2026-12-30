@@ -2,7 +2,14 @@
 //! a small record and the logs of the components that can write one.
 //!
 //! A missing entry is never read as "inactive" and a set variable is never read as "active".
-use crate::{profile, storage};
+use crate::{
+    library::Runner,
+    profile::{
+        self,
+        support::{self, Feature, Support},
+    },
+    storage,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,6 +25,8 @@ mod compare;
 mod logs;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub use compare::Reason;
 pub use compare::{Check, State};
 #[cfg(test)]
 pub use logs::Fact;
@@ -29,6 +38,8 @@ type Env = BTreeMap<String, String>;
 const KEEP: usize = 5;
 /// Bytes read from the start and from the end of a log. The middle of a larger one is skipped.
 const HALF: u64 = 2 * 1024 * 1024;
+/// Bytes that all runs of a game may take up together. Older ones make room for the new one.
+const BUDGET: u64 = 64 * 1024 * 1024;
 const RECORD: &str = "run.json";
 const PRESENT_LOG: &str = "nvpresent.log";
 
@@ -48,28 +59,26 @@ pub enum Level {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
-    pub game: String,
     pub root: PathBuf,
     pub profile: String,
     pub started_ms: i64,
     pub level: Level,
-    /// Variables of the profile, without anything inherited from the user's environment.
+    /// What really started the game.
+    pub runner: Runner,
+    /// Variables of the profile, without anything inherited from the user's environment and without
+    /// what the launcher adds on its own.
     pub requested: Env,
+    /// Programs that the profile puts in front of the game, with their options.
+    pub wrappers: Vec<String>,
+    /// One sentence per option of the profile that was left out.
+    pub skipped: Vec<String>,
+    /// Log variables that were set before the start and stayed as they were.
+    pub kept: Env,
     /// Steam app id and program names, to find this run in logs that all games share.
     pub steam: Option<String>,
     pub programs: Vec<String>,
     /// Where the Vulkan layers of the third-party projects keep their own logs.
     pub state_home: Option<PathBuf>,
-}
-
-pub struct Request<'a> {
-    pub data: &'a Path,
-    pub root: &'a Path,
-    pub game: &'a str,
-    pub profile: &'a str,
-    pub level: Level,
-    pub requested: &'a Env,
-    pub argv: &'a [OsString],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,21 +112,24 @@ pub struct Report {
     pub sources: Vec<Source>,
 }
 
-/// Creates the folder of a run and returns the variables that send the logs there.
+/// Creates the folder of a run and returns it with the variables that send the logs there.
 ///
-/// Returns nothing if the profile requests nothing or does not want logs. Variables that the user
-/// has set are left alone. `inherited` looks up the environment of the launcher.
-#[allow(dead_code)] // Until the launcher and the game page call it.
+/// Returns nothing if the profile asks for nothing or does not want logs. Variables that are already
+/// set are left alone and noted. `inherited` looks up the environment of the launcher.
 pub fn begin(
-    request: &Request,
+    data: &Path,
+    mut record: Record,
+    argv: &[OsString],
     inherited: &dyn Fn(&str) -> Option<OsString>,
-) -> Result<Option<Env>> {
-    if request.level == Level::Off || request.requested.is_empty() {
+) -> Result<Option<(PathBuf, Env)>> {
+    let nothing =
+        record.requested.is_empty() && record.wrappers.is_empty() && record.skipped.is_empty();
+    if record.level == Level::Off || nothing {
         return Ok(None);
     }
     // The path must be the same inside Steam's container, where links to other places may be missing.
-    let data = request.data.canonicalize()?;
-    let folder = data.join("evidence").join(profile::id(request.root));
+    let data = data.canonicalize()?;
+    let folder = data.join("evidence").join(profile::id(&record.root));
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -126,38 +138,51 @@ pub fn begin(
         is_real_dir(&data.join("evidence")) && is_real_dir(&folder),
         "Der Ordner für Laufprotokolle ist eine Verknüpfung"
     );
-    let started_ms = chrono::Local::now().timestamp_millis();
-    let dir = new_dir(&folder, started_ms)?;
-    let env = variables(request, &dir, inherited)?;
-    let text = |key: &str| inherited(key).and_then(|v| v.into_string().ok());
-    let absolute = |key: &str| {
-        inherited(key)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+    record.started_ms = chrono::Local::now().timestamp_millis();
+    let dir = new_dir(&folder, record.started_ms)?;
+    // `env NAME=value` in front of the game wins over what the launcher sets.
+    let given = |key: &str| {
+        let in_command = argv.iter().find_map(|a| {
+            let value = a.to_str()?.strip_prefix(key)?.strip_prefix('=')?;
+            Some(value.into())
+        });
+        in_command
+            .or_else(|| inherited(key))
+            .filter(|v| !v.is_empty())
     };
-    let record = Record {
-        game: request.game.into(),
-        root: request.root.into(),
-        profile: request.profile.into(),
-        started_ms,
-        level: request.level,
-        requested: request.requested.clone(),
-        // The layers name a game by the same two variables, 0 stands for "not from Steam".
-        steam: ["SteamAppId", "SteamGameId"]
-            .iter()
-            .filter_map(|k| text(k))
-            .map(|v| v.trim().to_owned())
-            .find(|v| v.parse::<u64>().is_ok_and(|n| n != 0)),
-        programs: programs(request.argv),
-        state_home: absolute("XDG_STATE_HOME")
-            .or_else(|| absolute("HOME").map(|h| h.join(".local/state"))),
-    };
+    let env = variables(&mut record, &dir, &given)?;
+    let text = |key: &str| given(key).and_then(|v| v.into_string().ok());
+    let absolute = |key: &str| given(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    // The layers name a game by the same two variables, 0 stands for "not from Steam".
+    record.steam = ["SteamAppId", "SteamGameId"]
+        .iter()
+        .filter_map(|k| text(k))
+        .map(|v| v.trim().to_owned())
+        .find(|v| v.parse::<u64>().is_ok_and(|n| n != 0));
+    record.programs = programs(argv);
+    record.state_home =
+        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/state")));
     storage::save(&dir.join(RECORD), &record)?;
-    // Old logs only cost space. A failure here must not keep the game from starting.
-    for old in run_dirs(&folder)?.into_iter().skip(KEEP) {
-        let _ = fs::remove_dir_all(old);
+    clean_up(&folder, &dir);
+    Ok(Some((dir, env)))
+}
+/// Old logs only cost space. A failure here must not keep the game from starting.
+fn clean_up(folder: &Path, new: &Path) {
+    let mut left = BUDGET;
+    let old = run_dirs(folder).unwrap_or_default();
+    for (n, dir) in old.iter().filter(|d| *d != new).enumerate() {
+        let size = fs::read_dir(dir).map_or(0, |list| {
+            list.flatten()
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        });
+        if n + 1 >= KEEP || size > left {
+            let _ = fs::remove_dir_all(dir);
+        } else {
+            left -= size;
+        }
     }
-    Ok(Some(env))
 }
 
 fn new_dir(folder: &Path, started_ms: i64) -> Result<PathBuf> {
@@ -173,44 +198,63 @@ fn new_dir(folder: &Path, started_ms: i64) -> Result<PathBuf> {
 }
 
 fn variables(
-    request: &Request,
+    record: &mut Record,
     dir: &Path,
-    inherited: &dyn Fn(&str) -> Option<OsString>,
+    given: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Env> {
+    if record.requested.is_empty() {
+        return Ok(Env::new());
+    }
     let path = dir
         .to_str()
         .context("Der Pfad für Laufprotokolle enthält ungültige Zeichen")?;
-    // DXVK-NVAPI is a Windows library, but a Unix path works: Wine's `RtlGetFullPathName_UEx` treats
-    // a leading "/" as one and finds the drive for it (ValveSoftware/wine, dlls/ntdll/path.c,
-    // proton_10.0 b8fdff8e and proton_11.0 957ac7cf).
-    let mut wanted = vec![
-        ("DXVK_NVAPI_LOG_LEVEL", "info".to_owned()),
-        ("DXVK_NVAPI_LOG_PATH", path.to_owned()),
-    ];
-    if smooth_motion(request.requested) {
+    let mut wanted = Vec::new();
+    if has_nvapi(&record.runner) {
+        // DXVK-NVAPI is a Windows library, but a Unix path works: Wine's `RtlGetFullPathName_UEx`
+        // treats a leading "/" as one and finds the drive for it (ValveSoftware/wine,
+        // dlls/ntdll/path.c, proton_10.0 b8fdff8e and proton_11.0 957ac7cf).
+        wanted.push((NVAPI_LEVEL, "info".to_owned()));
+        wanted.push((NVAPI_PATH, path.to_owned()));
+    }
+    if smooth_motion(&record.requested) {
         // The Smooth Motion layer is a Linux library and takes the path of a file.
         wanted.push(("NVPRESENT_LOG_FILE", format!("{path}/{PRESENT_LOG}")));
-        if request.level == Level::Detail {
+        if record.level == Level::Detail {
             wanted.push(("NVPRESENT_LOG_LEVEL", "4".into()));
         }
     }
     let mut env = Env::new();
     for (key, value) in wanted {
-        if inherited(key).is_none_or(|v| v.is_empty()) && !request.requested.contains_key(key) {
-            env.insert(key.into(), value);
+        match given(key) {
+            Some(old) => {
+                let old = old.to_string_lossy().into_owned();
+                record.kept.insert(key.into(), old);
+            }
+            None => {
+                env.insert(key.into(), value);
+            }
         }
     }
-    let home = inherited("HOME").map(PathBuf::from);
-    if !shared_with_container(dir, home.as_deref()) && !path.contains(':') {
+    let home = given("HOME").map(PathBuf::from);
+    if !env.is_empty() && !shared_with_container(dir, home.as_deref()) && !path.contains(':') {
         const SHARE: &str = "PRESSURE_VESSEL_FILESYSTEMS_RW";
-        let old = inherited(SHARE).and_then(|v| v.into_string().ok());
-        let old = old.filter(|v| !v.is_empty());
+        let old = given(SHARE).and_then(|v| v.into_string().ok());
         env.insert(
             SHARE.into(),
             old.map_or(path.into(), |v| format!("{v}:{path}")),
         );
     }
     Ok(env)
+}
+const NVAPI_LEVEL: &str = "DXVK_NVAPI_LOG_LEVEL";
+const NVAPI_PATH: &str = "DXVK_NVAPI_LOG_PATH";
+/// Whether the runner has a DXVK-NVAPI that takes driver settings. Only those write the lines that
+/// the parser knows, and Linux games have none at all.
+fn has_nvapi(runner: &Runner) -> bool {
+    matches!(
+        support::check(Feature::Overrides, runner),
+        Support::Yes | Support::Unknown
+    )
 }
 fn smooth_motion(requested: &Env) -> bool {
     requested.contains_key("NVPRESENT_ENABLE_SMOOTH_MOTION")
@@ -342,7 +386,6 @@ fn read_log(path: &Path, since: i64) -> Result<Text, SourceState> {
 }
 
 /// Reads one run of a game, 0 is the newest. `None` if there is no such run.
-#[allow(dead_code)] // Until the launcher and the game page call it.
 pub fn report(data: &Path, root: &Path, index: usize) -> Result<Option<Report>> {
     let base = data.join("evidence");
     let folder = base.join(profile::id(root));
@@ -352,7 +395,10 @@ pub fn report(data: &Path, root: &Path, index: usize) -> Result<Option<Report>> 
     {
         anyhow::bail!("Der Ordner für Laufprotokolle ist eine Verknüpfung oder Datei");
     }
-    let dirs = run_dirs(&folder)?;
+    let mut dirs = run_dirs(&folder)?;
+    // A start that broke off before its record was written says nothing.
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    dirs.retain(|d| !fs::symlink_metadata(d.join(RECORD)).is_err_and(gone));
     let Some(dir) = dirs.get(index) else {
         return Ok(None);
     };
@@ -389,7 +435,11 @@ fn evaluate(dir: &Path, record: Record, until: Option<i64>) -> Report {
     let mut sources = Vec::new();
     // 32-bit games load nvapi.dll, so usually only one of the two exists.
     let mut nvapi = Vec::new();
-    for name in ["nvapi64.log", "nvapi.log"] {
+    let names: &[&str] = match has_nvapi(&record.runner) && !record.requested.is_empty() {
+        true => &["nvapi64.log", "nvapi.log"],
+        false => &[],
+    };
+    for name in names {
         let path = dir.join(name);
         let state = read_log(&path, since).map_or_else(
             |state| state,
@@ -460,7 +510,7 @@ fn evaluate(dir: &Path, record: Record, until: Option<i64>) -> Report {
         }
     }
     Report {
-        checks: compare::compare(&record.requested, &findings),
+        checks: compare::compare(&record, &findings, &sources),
         record,
         findings,
         sources,

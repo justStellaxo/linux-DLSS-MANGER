@@ -25,6 +25,10 @@ enum Event {
     Scan(PathBuf, Inventory, crate::activation::Installed),
     Measured(PathBuf, Result<Vec<crate::bench::Run>, String>),
     Runtime(PathBuf, String),
+    Evidence(
+        PathBuf,
+        Result<Option<Box<crate::evidence::Report>>, String>,
+    ),
     Operation(Result<String, String>),
     Doctor(String),
     Terminal(Result<String, String>, Option<Box<crate::setup::Pending>>),
@@ -69,6 +73,7 @@ pub struct Manager {
     /// Last start of the selected game and of any game, with the time of reading.
     starts: (Option<Report>, Option<Report>),
     starts_read: Option<Instant>,
+    last_run: evidence::LastRun,
     /// Folders inside the selected game with profiles that could be taken over.
     former: Vec<PathBuf>,
 }
@@ -101,6 +106,7 @@ impl Manager {
             closing: false,
             starts: (None, None),
             starts_read: None,
+            last_run: Default::default(),
             former: vec![],
             smoke: std::env::args_os()
                 .nth(1)
@@ -130,6 +136,11 @@ impl Manager {
                 Event::Runtime(dir, info) => {
                     if self.game.as_ref().is_some_and(|g| g.root == dir) {
                         self.runtime = info
+                    }
+                }
+                Event::Evidence(dir, result) => {
+                    if self.game.as_ref().is_some_and(|g| g.root == dir) {
+                        self.last_run = evidence::LastRun::Ready(result)
                     }
                 }
                 Event::Operation(result) => {
@@ -360,11 +371,24 @@ impl Manager {
             self.versions.set_picks(self.editor.draft.dlls.clone());
         }
         self.game = Some(game);
+        self.read_run(ui, dir.clone(), 0);
         self.work(ui, move || {
             let mut inv = crate::confirm::inventory(&data, &dir);
             crate::catalog::describe(&mut inv);
             let inspected = crate::activation::inspect(&inv);
             Event::Scan(dir, inv, inspected)
+        });
+    }
+    /// Reads what the logs of a run show, 0 is the newest run.
+    fn read_run(&mut self, ui: &Ui, dir: PathBuf, index: usize) {
+        self.last_run = evidence::LastRun::Reading;
+        let data = self.root.clone();
+        self.work(ui, move || {
+            let r = crate::evidence::report(&data, &dir, index);
+            Event::Evidence(
+                dir,
+                r.map(|r| r.map(Box::new)).map_err(|e| format!("{e:#}")),
+            )
         });
     }
     fn add(&mut self, ui: &Ui) {
@@ -492,6 +516,11 @@ impl Manager {
                     ui.monospace(&self.runtime);
                 }
             });
+            let start = self.starts.0.as_ref();
+            let start = start.filter(|r| r.outcome != Outcome::Blocked);
+            if let Some(n) = evidence::last_run(ui, &self.last_run, start.map(|r| r.time)) {
+                self.read_run(ui, g.root, n)
+            }
         }
     }
     fn system_page(&mut self, ui: &mut Ui) {

@@ -1,5 +1,11 @@
 use crate::library::entries;
-use std::{fs, path::Path, process::Command};
+use crate::wording;
+use gpu_unlocker::{Report, Sources};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub fn run(program: &str, args: &[&str]) -> String {
     Command::new("timeout")
@@ -21,70 +27,113 @@ pub fn installed(name: &str) -> bool {
 fn read(p: impl AsRef<Path>) -> String {
     fs::read_to_string(p).unwrap_or_default().trim().into()
 }
-fn link(path: &Path) -> String {
-    fs::read_link(path)
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into()))
-        .unwrap_or_default()
+/// The Vulkan layers with their own check: program and folder below the data
+/// directory, where their installers put them.
+pub const LAYER_TOOLS: [(&str, &str); 2] = [("nvhdr", "nv-hdr-vk"), ("nvvfg", "nv-vfg-vk")];
+
+/// `PATH` first, then the default folder, which is usually not in `PATH`.
+fn layer_tool(name: &str, path: &std::ffi::OsStr, data: &[PathBuf]) -> Option<PathBuf> {
+    let folder = LAYER_TOOLS.iter().find(|t| t.0 == name)?.1;
+    std::env::split_paths(path)
+        .chain(data.iter().map(|d| d.join(folder)))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
 }
+pub fn find_layer_tool(name: &str) -> Option<PathBuf> {
+    let data: Vec<_> = directories::BaseDirs::new()
+        .map(|b| vec![b.data_dir().into(), b.home_dir().join(".local/share")])
+        .unwrap_or_default();
+    layer_tool(name, &std::env::var_os("PATH").unwrap_or_default(), &data)
+}
+
+/// The tools give the test in their child process 60 seconds.
+const DOCTOR_SECONDS: u32 = 90;
+
+/// Runs `doctor` and keeps its output whatever the exit code: 1 means that it
+/// found problems, and the output says which.
+pub fn doctor(name: &str, program: &Path, seconds: u32) -> String {
+    let result = Command::new("timeout")
+        .args(["-k", "5", &seconds.to_string()])
+        .arg(program)
+        .arg("doctor")
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .output();
+    let output = match result {
+        Ok(output) => output,
+        Err(e) => return format!("{name} doctor startet nicht: {e}"),
+    };
+    let verdict = match output.status.code() {
+        Some(0) => "keine Probleme gemeldet".into(),
+        Some(1) => "Probleme gefunden".into(),
+        Some(124 | 137) => format!("nach {seconds} Sekunden abgebrochen"),
+        Some(code) => format!("mit Fehlercode {code} beendet"),
+        None => "durch ein Signal beendet".into(),
+    };
+    let mut text = format!("{name} doctor · {verdict}");
+    for part in [&output.stdout, &output.stderr] {
+        let part = String::from_utf8_lossy(part);
+        let part: String = part
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        if !part.trim().is_empty() {
+            text += &format!("\n\n{}", part.trim());
+        }
+    }
+    text
+}
+pub fn run_doctor(name: &str) -> String {
+    match find_layer_tool(name) {
+        Some(program) => doctor(name, &program, DOCTOR_SECONDS),
+        None => format!("{name} ist nicht installiert"),
+    }
+}
+
+/// Debug builds can read a copy of a machine instead of this one, so that tests
+/// can run the program itself. The outputs of the two commands lie next to it.
+fn sources() -> Sources {
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("DLSS_MANAGER_TEST_MACHINE") {
+        let root = PathBuf::from(root);
+        let text = |name: &str| fs::read_to_string(root.join(name)).ok();
+        return Sources {
+            kernel_log: text("kernel-log"),
+            smi_query: text("smi-query"),
+            smi_p2p_read: text("smi-p2p-read"),
+            smi_p2p_write: text("smi-p2p-write"),
+            taken_at: 10_000,
+            ..Sources::below(&root)
+        };
+    }
+    Sources::live()
+}
+pub fn scan() -> Report {
+    gpu_unlocker::scan(&sources())
+}
+
+/// The parameters that concern unlocks; the NVIDIA module has many more.
+const PARAMETERS: [&str; 10] = [
+    "unlock_ada_tensor",
+    "unlock_tensor_fp32_acc",
+    "unlock_nvenc_sessions",
+    "unlock_ada_tpc",
+    "enable_resizable_bar",
+    "dyn_bar1_p2p",
+    "force_p2p",
+    "targets",
+    "resume",
+    "RegistryDwords",
+];
 #[derive(Default, Debug)]
 pub struct System {
-    pub gpu: Vec<(String, String)>,
-    pub modules: Vec<String>,
+    pub report: Option<Box<Report>>,
     pub tools: Vec<String>,
     pub vulkan: String,
     pub session: String,
     pub layers: Vec<String>,
     pub smi: String,
-}
-fn last_event(log: &str, id: &str) -> &'static str {
-    let Some(last) = log
-        .lines()
-        .rev()
-        .find(|line| line.contains(id) && line.contains("gpu_unlock:"))
-    else {
-        return "unbekannt";
-    };
-    if last.contains("failed") {
-        "Fehler"
-    } else if last.contains("gpu_unlock: unlocked") || last.contains("still unlocked") {
-        "Erfolg gemeldet"
-    } else {
-        "unbekannt"
-    }
-}
-fn devices(sys: &Path, nvrm: &str, log: &str) -> Vec<(String, String)> {
-    let mut list = Vec::new();
-    for dir in entries(&sys.join("bus/pci/devices")) {
-        if !read(dir.join("class")).starts_with("0x03") {
-            continue;
-        }
-        let id = dir.file_name().unwrap().to_string_lossy().to_string();
-        let driver = link(&dir.join("driver"));
-        let module = link(&dir.join("driver/module"));
-        let label = match module.as_str() {
-            "nvidia_rs" => "nvdriver · Rust",
-            "nvidia" if nvrm.contains("Open Kernel Module") => "NVIDIA Open",
-            "nvidia" if nvrm.contains("NVRM version:") => "NVIDIA proprietär",
-            "nouveau" => "Nouveau",
-            "" => "Modul unbekannt",
-            _ => &module,
-        };
-        let vendor = read(dir.join("vendor"));
-        let mut detail = format!(
-            "{label} · PCI {id} · {vendor} / {} · {driver}",
-            read(dir.join("device"))
-        );
-        if vendor == "0x10de" {
-            detail += &format!(
-                "\nTensor-Unlock (letzte Kernelmeldung) · {}",
-                last_event(log, &id)
-            )
-        }
-        list.push((id, detail))
-    }
-    list.sort();
-    list
 }
 pub fn detect() -> System {
     let mut s = System {
@@ -97,55 +146,7 @@ pub fn detect() -> System {
         }),
         ..Default::default()
     };
-    let sys = Path::new("/sys");
-    for m in [
-        "nvidia",
-        "nvidia_rs",
-        "nvidia_rs_drm",
-        "nvidia_rs_modeset",
-        "nvidia_rs_modeset_bridge",
-        "nvidia_drm",
-        "nouveau",
-        "nova_core",
-        "nova_drm",
-        "gpu_unlock",
-        "turing_unlock",
-    ] {
-        let dir = sys.join("module").join(m);
-        if !dir.is_dir() {
-            continue;
-        }
-        s.modules
-            .push(format!("{} {} · geladen", m, read(dir.join("version"))));
-        for key in [
-            "unlock_ada_tensor",
-            "unlock_tensor_fp32_acc",
-            "unlock_nvenc_sessions",
-            "unlock_ada_tpc",
-            "enable_resizable_bar",
-            "dyn_bar1_p2p",
-            "targets",
-            "resume",
-        ] {
-            let p = dir.join("parameters").join(key);
-            if p.exists() {
-                let val = read(p);
-                s.modules.push(format!(
-                    "{m} · {key} = {}",
-                    if val.is_empty() { "unbekannt" } else { &val }
-                ))
-            }
-        }
-    }
-    let log = if sys.join("module/gpu_unlock").exists() {
-        run(
-            "journalctl",
-            &["-k", "-b", "--no-pager", "-g", "gpu_unlock", "-n", "120"],
-        )
-    } else {
-        String::new()
-    };
-    s.gpu = devices(sys, &read("/proc/driver/nvidia/version"), &log);
+    s.report = Some(Box::new(scan()));
     for cmd in [
         "vulkaninfo",
         "nvidia-smi",
@@ -154,8 +155,6 @@ pub fn detect() -> System {
         "mangohud",
         "mangoapp",
         "gamescope",
-        "nvhdr",
-        "nvvfg",
         "lsfg-vk-ui",
         "umu-run",
         "faugus-run",
@@ -164,6 +163,11 @@ pub fn detect() -> System {
     ] {
         if installed(cmd) {
             s.tools.push(cmd.into())
+        }
+    }
+    for (tool, _) in LAYER_TOOLS {
+        if find_layer_tool(tool).is_some() {
+            s.tools.push(tool.into())
         }
     }
     s.smi = run(
@@ -203,28 +207,6 @@ pub fn detect() -> System {
     s.layers.dedup();
     s
 }
-#[test]
-fn bound_module_beats_installed_driver() {
-    let t = tempfile::tempdir().unwrap();
-    let dir = t.path().join("bus/pci/devices/0000:01:00.0");
-    fs::create_dir_all(dir.join("driver")).unwrap();
-    fs::write(dir.join("vendor"), "0x10de").unwrap();
-    fs::write(dir.join("class"), "0x030000").unwrap();
-    std::os::unix::fs::symlink("/sys/module/nvidia_rs", dir.join("driver/module")).unwrap();
-    assert!(
-        devices(t.path(), "NVRM version: Open Kernel Module", "")[0]
-            .1
-            .contains("nvdriver")
-    );
-    assert_eq!(
-        last_event(
-            "a gpu_unlock: unlocked\nb gpu_unlock: unlocked\na gpu_unlock: unlock after resume failed",
-            "a "
-        ),
-        "Fehler"
-    );
-}
-
 fn graphics_summary(details: &str) -> String {
     let mut result = Vec::new();
     for line in details.lines().map(str::trim) {
@@ -293,15 +275,15 @@ impl System {
                 ),
                 30 => (
                     "SR mit K testen. VFG oder experimentelle Ampere-Mods prüfen.",
-                    "FP16, BF16, TF32 · gpu_unlock je PCI-Gerät prüfen",
+                    "FP16, BF16, TF32",
                 ),
                 40 => (
                     "DLSS FG 2× bei Spielunterstützung oder Smooth Motion. MFG per Mod ist experimentell.",
-                    "FP16, BF16, TF32 · gpu_unlock experimentell",
+                    "FP16, BF16, TF32",
                 ),
                 _ => (
                     "DLSS MFG bis 6× bei passender Integration. Dynamisches MFG unter Proton prüfen.",
-                    "Blackwell · kein belegter gpu_unlock-Support",
+                    "FP16, BF16, TF32",
                 ),
             };
             result.push(format!("RTX {generation} · {gaming}\n{tensor}"));
@@ -317,16 +299,54 @@ impl System {
         }
         result
     }
+    /// Every graphics device with its driver and the state of its unlocks.
+    pub fn cards(&self) -> String {
+        let mut lines = Vec::new();
+        for card in self.report.iter().flat_map(|r| &r.cards) {
+            lines.push(format!(
+                "{} · {} · {}{}",
+                card.pci,
+                wording::card(card),
+                wording::driver(&card.driver),
+                card.driver_version
+                    .as_ref()
+                    .map(|v| format!(" {v}"))
+                    .unwrap_or_default()
+            ));
+            for unlock in &card.unlocks {
+                let text = match &unlock.availability {
+                    no @ gpu_unlocker::Availability::No { .. } => wording::de(no),
+                    _ => wording::state(unlock.id, &unlock.state),
+                };
+                lines.push(format!("  {} · {text}", wording::de(&unlock.id)));
+            }
+        }
+        lines.join("\n")
+    }
+    pub fn modules(&self) -> String {
+        let mut lines = Vec::new();
+        for module in self.report.iter().flat_map(|r| &r.host.modules) {
+            let state = if module.loaded {
+                "geladen"
+            } else {
+                "gebaut, nicht geladen"
+            };
+            let version = module.version.as_deref().unwrap_or("Version unbekannt");
+            lines.push(format!("{} · {version} · {state}", module.name));
+            for (key, value) in &module.parameters {
+                if PARAMETERS.contains(&key.as_str()) {
+                    lines.push(format!("  {key} = {value}"));
+                }
+            }
+        }
+        lines.join("\n")
+    }
     pub fn report(&self) -> String {
         format!(
             "Grafik\n{}\n{}\n\nTreiber und Parameter\n{}\n\nVulkan\n{}\n\nLayer\n{}\n\nWerkzeuge\n{}\n\nHinweise\n{}",
-            self.gpu
-                .iter()
-                .map(|g| g.1.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
+            self.cards(),
             self.smi,
-            self.modules.join("\n"),
+            self.modules(),
             self.vulkan,
             self.layers.join("\n"),
             self.tools.join(", "),
@@ -346,4 +366,76 @@ fn separates_vulkan_devices() {
     assert!(s.report().contains("Mesa NVK erkannt"));
     assert!(!s.report().contains("private"));
     assert!(s.vulkan.contains("pciBus = 3"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::machine::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn bound_module_beats_installed_driver() {
+        let m = Machine::new();
+        m.write("proc/driver/nvidia/version", OPEN);
+        m.card(BLACKWELL_1, 0x2489, "nvidia_rs");
+        let s = System {
+            report: Some(Box::new(m.scan())),
+            ..Default::default()
+        };
+        assert!(s.cards().contains("nvdriver (Community-Treiber)"));
+        assert!(!s.cards().contains("offene Kernelmodule"));
+    }
+
+    #[test]
+    fn diagnosis_never_calls_a_message_active() {
+        let mut m = Machine::example();
+        m.load("gpu_unlock", AMPERE);
+        m.log(&["pci 0000:03:00.0: gpu_unlock: unlocked"]);
+        let s = System {
+            report: Some(Box::new(m.scan())),
+            ..Default::default()
+        };
+        let text = s.report();
+        assert!(text.contains("Wirkung nicht gemessen"));
+        assert!(text.contains("  targets = 0000:03:00.0"));
+        assert!(!text.to_lowercase().contains("aktiv"), "{text}");
+    }
+
+    fn script(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn doctor_output_survives_an_error_and_a_timeout() {
+        let t = tempfile::tempdir().unwrap();
+        let tool = t.path().join("nvvfg");
+        script(
+            &tool,
+            "#!/bin/sh\necho \"PROBLEM $1\"\necho Hinweis >&2\nexit 1\n",
+        );
+        let text = doctor("nvvfg", &tool, 10);
+        assert!(text.starts_with("nvvfg doctor · Probleme gefunden"));
+        assert!(text.contains("PROBLEM doctor") && text.contains("Hinweis"));
+        script(&tool, "#!/bin/sh\necho Anfang\nexec sleep 30\n");
+        let text = doctor("nvvfg", &tool, 1);
+        assert!(text.contains("nach 1 Sekunden abgebrochen"), "{text}");
+        assert!(text.contains("Anfang"));
+    }
+
+    #[test]
+    fn layer_tools_are_found_outside_of_path() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        let data = [t.path().join("share")];
+        let find = || layer_tool("nvhdr", bin.as_os_str(), &data);
+        assert_eq!(find(), None);
+        let default = data[0].join("nv-hdr-vk/nvhdr");
+        script(&default, "");
+        assert_eq!(find(), Some(default));
+        script(&bin.join("nvhdr"), "");
+        assert_eq!(find(), Some(bin.join("nvhdr")));
+    }
 }

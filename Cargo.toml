@@ -12,6 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 csv = "1"
 directories = "6"
 eframe = { version = "0.38.1", default-features = false, features = ["clipboard", "default_fonts", "system_fonts", "wayland", "wgpu", "x11"] }
+gpu-unlocker = { path = "crates/unlocker" }
 rfd = "0.18"
 # Free disk space. Already part of the build through tempfile and winit.
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }

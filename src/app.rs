@@ -3,6 +3,7 @@ mod folder;
 mod measure;
 mod profiles;
 pub mod theme;
+mod unlocks;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::{
@@ -24,9 +25,10 @@ enum Event {
     Measured(PathBuf, Result<Vec<crate::bench::Run>, String>),
     Runtime(PathBuf, String),
     Operation(Result<String, String>),
-    Info(String),
+    Doctor(String),
+    Terminal(Result<String, String>, Option<Box<crate::setup::Pending>>),
 }
-const PAGES: [&str; 7] = [
+const PAGES: [&str; 8] = [
     "Übersicht",
     "Spiele",
     "DLL-Katalog",
@@ -34,12 +36,18 @@ const PAGES: [&str; 7] = [
     "Messungen",
     "System",
     "Sicherungen",
+    "Unlocks",
 ];
+/// Order in the sidebar.
+const ORDER: [usize; 8] = [0, 1, 2, 3, 4, 5, 7, 6];
 const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
     measure: measure::Measure,
     editor: profiles::Editor,
     versions: versions::Versions,
+    unlocks: unlocks::Unlocks,
+    /// Output of the last `doctor` call.
+    doctor: Option<String>,
     root: PathBuf,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -66,10 +74,13 @@ impl Manager {
     pub fn new(root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
         let manual = storage::load(&root.join("folders.json")).unwrap_or_default();
+        let (unlocks, message) = unlocks::Unlocks::new(&root);
         Self {
             measure: Default::default(),
             editor: Default::default(),
             versions: versions::Versions::new(&root),
+            unlocks,
+            doctor: None,
             root,
             tx,
             rx,
@@ -79,7 +90,7 @@ impl Manager {
             inventory: None,
             system: None,
             query: String::new(),
-            message: String::new(),
+            message,
             runtime: String::new(),
             started: false,
             loading: false,
@@ -128,7 +139,8 @@ impl Manager {
                     self.closing &= result.is_ok();
                     self.message = result.unwrap_or_else(|e| e);
                 }
-                Event::Info(text) => self.message = text,
+                Event::Doctor(text) => self.doctor = Some(text),
+                Event::Terminal(result, pending) => self.launched(result, pending),
             }
         }
         self.read_starts();
@@ -191,6 +203,7 @@ impl Manager {
                             6 => self.backups_page(ui),
                             5 => self.system_page(ui),
                             4 => self.measurements(ui),
+                            7 => self.unlocks_page(ui),
                             _ => unreachable!(),
                         }
                     });
@@ -374,7 +387,8 @@ impl Manager {
                     "Grafikgeräte",
                     self.system
                         .as_ref()
-                        .map_or("…".into(), |s| s.gpu.len().to_string()),
+                        .and_then(|s| s.report.as_ref())
+                        .map_or("…".into(), |r| r.cards.len().to_string()),
                     5,
                 ),
                 ("DLLs im Katalog", self.versions.count().to_string(), 2),
@@ -436,7 +450,7 @@ impl Manager {
         card(ui, |ui| {
             ui.heading("Grafiksystem");
             if let Some(s) = &self.system {
-                if s.gpu.is_empty() {
+                if s.report.as_ref().is_none_or(|r| r.cards.is_empty()) {
                     ui.label(
                         "Kein PCI-Grafikgerät sichtbar. Lokale Dateien und Profile sind verfügbar.",
                     );
@@ -454,6 +468,14 @@ impl Manager {
             }
             if ui.link("Zur Treiberdiagnose").clicked() {
                 self.page = 5
+            }
+            let unlocks = if self.unlocks.has_open_checks() {
+                "Unlocks · Einrichtung prüfen"
+            } else {
+                "Unlocks für NVIDIA-Karten"
+            };
+            if ui.link(unlocks).clicked() {
+                self.page = 7
             }
         });
         ui.columns(2, |cols| {
@@ -597,23 +619,28 @@ impl Manager {
             for tool in ["nvhdr", "nvvfg"] {
                 if ui
                     .add_enabled(
-                        system::installed(tool),
+                        system::find_layer_tool(tool).is_some(),
                         egui::Button::new(format!("{tool} doctor")),
                     )
-                    .on_hover_text("Startet den externen Funktionstest. VFG erzeugt ein Testbild.")
+                    .on_hover_text("Startet die Prüfung des externen Werkzeugs. Sie rechnet ein Testbild auf der Karte und kann über eine Minute dauern.")
+                    .on_disabled_hover_text(format!("{tool} ist nicht installiert"))
                     .clicked()
                 {
-                    self.work(ui, move || {
-                        let result = system::run(tool, &["doctor"]);
-                        Event::Info(if result.is_empty() {
-                            format!("{tool} · kein erfolgreiches Ergebnis")
-                        } else {
-                            result
-                        })
-                    });
+                    self.doctor = Some(format!("{tool} doctor läuft …"));
+                    self.work(ui, move || Event::Doctor(system::run_doctor(tool)));
                 }
             }
         });
+        if let Some(text) = &self.doctor {
+            let mut close = false;
+            card(ui, |ui| {
+                ui.monospace(text);
+                close = ui.small_button("Schließen").clicked();
+            });
+            if close {
+                self.doctor = None;
+            }
+        }
         let Some(s) = &self.system else {
             ui.spinner();
             return;
@@ -626,16 +653,9 @@ impl Manager {
         });
         for (title, details) in [
             ("Empfehlungen je Architektur", s.advice().join("\n")),
-            (
-                "PCI-Geräte",
-                s.gpu
-                    .iter()
-                    .map(|g| g.1.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
+            ("PCI-Geräte", s.cards()),
             ("NVIDIA Management Library", s.smi.clone()),
-            ("Kernelmodule und Parameter", s.modules.join("\n")),
+            ("Kernelmodule und Parameter", s.modules()),
             ("Vulkan · alle sichtbaren Geräte", s.vulkan.clone()),
             ("Layer-Manifeste", s.layers.join("  ·  ")),
             (

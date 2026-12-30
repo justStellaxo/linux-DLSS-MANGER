@@ -78,6 +78,13 @@ fn glyph(ui: &Ui, at: egui::Pos2, kind: usize, color: Color32) {
             segment(9., 14., 9., 18.);
             segment(4., 18., 15., 18.);
         }
+        7 => {
+            rect(1., 8., 17., 11.);
+            segment(5., 8., 5., 2.);
+            segment(5., 1., 13., 1.);
+            segment(13., 2., 13., 5.);
+            paint.circle_filled(at + vec2(9.5, 13.5), 1.8, color);
+        }
         _ => {
             rect(1., 5., 17., 13.);
             rect(0., 0., 19., 6.);
@@ -116,7 +123,8 @@ pub fn sidebar(ui: &mut Ui, page: &mut usize) {
         GREEN,
     );
     ui.add_space(28.);
-    for (i, name) in PAGES.iter().enumerate() {
+    for i in ORDER {
+        let name = &PAGES[i];
         if i == 5 {
             ui.add_space(12.);
             ui.separator();

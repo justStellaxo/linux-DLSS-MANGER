@@ -599,6 +599,7 @@ dependencies = [
  "csv",
  "directories",
  "eframe",
+ "gpu-unlocker",
  "pelite",
  "rfd",
  "rustix 1.1.7",

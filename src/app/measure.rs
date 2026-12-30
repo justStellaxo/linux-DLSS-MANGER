@@ -47,6 +47,18 @@ impl Measure {
         });
     }
 }
+/// Runs are only compared within the same key, and it is stored with each run.
+/// Changing the format would separate all earlier runs from new ones.
+fn system_key(game: &Game, system: &System) -> String {
+    format!(
+        "{} · {} · {} · {}",
+        game.build
+            .map_or("Build unbekannt".into(), |n| n.to_string()),
+        game.runner,
+        system.smi,
+        system.vulkan
+    )
+}
 impl Manager {
     pub fn runs_path(&self, game: &Game) -> PathBuf {
         self.root
@@ -81,13 +93,7 @@ impl Manager {
             return;
         };
         let path = self.runs_path(g);
-        let system = format!(
-            "{} · {} · {} · {}",
-            g.build.map_or("Build unbekannt".into(), |n| n.to_string()),
-            g.runner,
-            sys.smi,
-            sys.vulkan
-        );
+        let system = system_key(g, sys);
         let m = &mut self.measure;
         if m.failed {
             ui.colored_label(
@@ -260,4 +266,34 @@ impl Manager {
         }
         m.compute(ui);
     }
+}
+#[test]
+fn stored_runs_load_and_still_belong_to_the_same_driver() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("runs.json");
+    // As written by 1.0.0-alpha.1.
+    let old = r#"[{"profile":{"sr":2,"mode":1},"name":"K","scene":"Hafen",
+        "system":"Build unbekannt ·  · 00000000:01:00.0, NVIDIA GeForce RTX 3080 Ti, 610.43.02, 12288 MiB · driverName = NVIDIA",
+        "point":1,"notes":"","stable":true,
+        "stats":{"n":100,"avg":70.0,"low":45.0,"p99":16.0,"peak":null,"fingerprint":"a"},
+        "date":"2026-12-29 10:00 UTC","versions":"SR 310.9"}]"#;
+    std::fs::write(&file, old).unwrap();
+    let mut measure = Measure::default();
+    measure.load(&file).unwrap();
+    let game = Game {
+        runner: String::new(),
+        ..Game::folder(t.path().into())
+    };
+    let mut system = System {
+        smi: "00000000:01:00.0, NVIDIA GeForce RTX 3080 Ti, 610.43.02, 12288 MiB".into(),
+        vulkan: "driverName = NVIDIA".into(),
+        ..Default::default()
+    };
+    let same = |system: &System| {
+        let key = system_key(&game, system);
+        bench::compare(&measure.runs, &key, "Hafen", 1).len()
+    };
+    assert_eq!(same(&system), 1);
+    system.smi = system.smi.replace("610.43.02", "620.85.02");
+    assert_eq!(same(&system), 0);
 }

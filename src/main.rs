@@ -10,11 +10,14 @@ mod library;
 mod notify;
 mod profile;
 mod runtime;
+mod setup;
 mod storage;
 mod swap;
 mod system;
+mod terminal;
 #[cfg(test)]
 mod testpe;
+mod wording;
 
 fn main() -> eframe::Result {
     if std::env::args_os().nth(1).is_some_and(|f| f == "--version") {

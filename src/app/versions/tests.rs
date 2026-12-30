@@ -172,11 +172,11 @@ fn backups_and_catalog_are_cleaned_by_mouse() {
     app.page = 6;
     let shown = settle(&mut app);
     sees(&shown, "Dieser Wechsel gilt noch");
-    sees(&shown, "Alle Sicherungen werden noch gebraucht");
+    sees(&shown, "keine Sicherung entfernen");
     click(&mut app, "Wiederherstellen …");
     let shown = click(&mut app, "Wiederherstellen");
-    sees(&shown, "Nicht mehr nötig: 1 Sicherung");
-    click(&mut app, "Nicht mehr nötige entfernen …");
+    sees(&shown, "Nicht mehr benötigt: 1 Sicherung");
+    click(&mut app, "Nicht mehr benötigte entfernen …");
     assert!(first.join("0.bak").exists());
     let shown = click(&mut app, "1 Sicherung entfernen");
     assert!(

@@ -49,6 +49,9 @@ fn damage(bytes: &[u8], e: &serde_json::Error) -> String {
     if bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) {
         return "Die Datei ist leer. Vermutlich wurde das Speichern unterbrochen, etwa durch einen Absturz oder ein volles Laufwerk".into();
     }
+    // A cut off file often fails at its content before the parser reaches the end.
+    let whole = serde_json::from_slice::<serde::de::IgnoredAny>(bytes).err();
+    let e = whole.as_ref().unwrap_or(e);
     let what = match e.classify() {
         Category::Eof => {
             "Die Datei ist unvollständig, ihr Ende fehlt. Vermutlich wurde das Speichern unterbrochen, etwa durch einen Absturz oder ein volles Laufwerk"
@@ -94,6 +97,7 @@ fn damaged_files_are_explained_in_german() {
         ("", "ist leer"),
         ("\0\0\0", "ist leer"),
         ("[1,\n2", "unvollständig, ihr Ende fehlt"),
+        ("[{\"a\":1},", "unvollständig, ihr Ende fehlt"),
         ("[1,,2]", "ist beschädigt (Zeile 1)"),
         ("{\"a\":1}", "passt nicht zu dieser Version"),
     ] {

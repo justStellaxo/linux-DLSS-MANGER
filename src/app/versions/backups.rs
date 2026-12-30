@@ -1,5 +1,8 @@
 //! The page with all backups: way back, interrupted swaps and removal.
-use super::{stock::answer, *};
+use super::{
+    stock::{answer, line},
+    *,
+};
 use crate::{activation, wording};
 
 fn count(n: usize) -> String {
@@ -76,11 +79,13 @@ impl Manager {
             ui.label(format!("Bleibt: {} · {}", count(kept.len()), size(&kept)));
         }
         if done.is_empty() {
-            ui.weak("Alle Sicherungen werden noch gebraucht. Der Grund steht jeweils dabei.");
+            ui.weak(
+                "Im Moment lässt sich keine Sicherung entfernen. Der Grund steht jeweils dabei.",
+            );
             return;
         }
         ui.label(format!(
-            "Nicht mehr nötig: {} · {}",
+            "Nicht mehr benötigt: {} · {}",
             count(done.len()),
             size(&done)
         ));
@@ -88,7 +93,7 @@ impl Manager {
             return;
         }
         if self.versions.ask != Some(Ask::Backups) {
-            if ui.button("Nicht mehr nötige entfernen …").clicked() {
+            if ui.button("Nicht mehr benötigte entfernen …").clicked() {
                 self.versions.ask = Some(Ask::Backups)
             }
             return;
@@ -105,7 +110,7 @@ impl Manager {
     }
     fn backup(&mut self, ui: &mut Ui, b: &swap::Backup) {
         let (s, dir) = (&b.snapshot, &b.dir);
-        ui.horizontal_wrapped(|ui| {
+        line(ui, |ui| {
             ui.strong(format!(
                 "{} UTC    ·    {}",
                 dir.file_name().unwrap_or_default().to_string_lossy(),
@@ -162,6 +167,9 @@ impl Manager {
                 "Entfernen",
             )
         } else {
+            if !s.live() && b.keep.is_some() {
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 let mut offer = |on: bool, label: &str, action: Ask| {
                     if on && ui.button(label).clicked() {

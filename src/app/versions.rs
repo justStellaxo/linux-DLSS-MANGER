@@ -232,8 +232,7 @@ impl Manager {
             }
             if !v.tags.is_empty() {
                 for (name, text) in ABOUT {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().interact_size.y = 18.;
+                    stock::line(ui, |ui| {
                         ui.strong(name);
                         ui.weak(text);
                     });

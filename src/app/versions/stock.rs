@@ -77,6 +77,13 @@ fn group(all: &[Item]) -> Vec<Vec<&Item>> {
     }
     groups
 }
+/// Text of several styles in a row, without the height that buttons need.
+pub(super) fn line(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.horizontal_wrapped(body)
+    });
+}
 /// The buttons of a question. `Some(true)` is a yes.
 pub(super) fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
     ui.horizontal_wrapped(|ui| {
@@ -124,9 +131,11 @@ impl Manager {
                     .flat_map(|i| stock.uses.of(&i.sha))
                     .map(|u| format!("{} · {}", self.game_name(&u.game), u.what))
                     .collect();
-                if items
-                    .iter()
-                    .any(|i| self.versions.picks.values().any(|sha| *sha == i.sha))
+                // Not saved yet, so no profile names it.
+                if uses.is_empty()
+                    && items
+                        .iter()
+                        .any(|i| self.versions.picks.values().any(|sha| *sha == i.sha))
                 {
                     uses.push("Auswahl in diesem Fenster".into())
                 }
@@ -226,7 +235,7 @@ impl Manager {
     ) {
         let first = e.items[0];
         let v = &mut self.versions;
-        ui.horizontal_wrapped(|ui| {
+        line(ui, |ui| {
             ui.strong(e.title());
             ui.weak(format!("{} · {}", first.source, wording::bytes(e.bytes)));
         });

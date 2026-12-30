@@ -199,7 +199,13 @@ impl Manager {
                                 .id_salt("notices")
                                 .max_height(90.)
                                 .show(ui, |ui| {
-                                    ui.label(&self.message);
+                                    // Room for the button to close it. Without `vertical`
+                                    // further lines would be cut off.
+                                    let width = ui.available_width() - 50.;
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(width);
+                                        ui.label(&self.message)
+                                    });
                                 });
                             if ui.small_button("×").clicked() {
                                 self.message.clear()

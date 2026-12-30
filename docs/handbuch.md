@@ -103,6 +103,21 @@ Native Spiele nutzen `libnvidia-ngx-dlss.so`, `libnvidia-ngx-dlssd.so` und `libn
 
 `nvngx_dlssnr.dll` für DLSS Neural Rendering zeigt die App nur mit Version an. NVIDIA nennt bisher kein Spiel, das die Technik nutzt, und veröffentlicht die Datei nicht zum Austausch.
 
+### Katalog aufräumen
+
+Unter **DLL-Katalog → Lokaler Katalog** steht, wie viel Platz die Dateien belegen. **Alle Versionen** zeigt zu jeder Version Quelle, Größe, Signatur und wer sie noch braucht. Die Prüfsummen stehen unter **Details**. Die Dateien einer Streamline-Version bilden einen gemeinsamen Eintrag.
+
+Als gebraucht gilt eine Version, wenn
+
+- ein gespeichertes oder aktives Profil irgendeines Spiels sie verlangt, auch ein beschädigtes,
+- sie über einen Wechsel in einem Spiel liegt oder der Rückweg dieses Wechsels zu ihr führt,
+- sie zu einem unterbrochenen Wechsel gehört,
+- du sie in diesem Fenster gerade ausgewählt hast.
+
+Alles andere lässt sich einzeln mit **Entfernen** oder gesammelt mit **Unbenutzte entfernen** löschen. Die App fragt vorher und prüft direkt vor dem Löschen noch einmal. Auch eine frisch geladene Version gilt als unbenutzt, solange kein Profil sie verwendet. Von NVIDIA veröffentlichte Versionen kannst du wieder laden, selbst importierte Dateien nur aus deiner eigenen Quelle.
+
+Ist eine Profildatei oder das Protokoll einer Sicherung nicht lesbar, bleibt der ganze Katalog erhalten, bis das geklärt ist. Die Seite nennt die Datei. Gespeicherte Messungen halten keine Version fest. Wird eine solche Messung später als Entwurf geladen, muss die Version eventuell neu geladen werden.
+
 ### Spielordner bestätigen
 
 Lässt sich der Spielordner nicht sicher bestimmen, zeigt **Spiele** den vermuteten Ordner und fragt, ob er vollständig ist. Ohne Bestätigung sucht die App auch in den umgebenden Ordnern nach Anti-Cheat. Ein Fund bei einem Nachbarspiel kann dann den Wechsel sperren. Mit Bestätigung zählt nur noch der gezeigte Ordner. Funde darin sperren immer.
@@ -234,7 +249,7 @@ Je Spiel bleiben höchstens fünf Läufe erhalten. Belegen die älteren zusammen
 - TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` starten unter **System** mit **TrueHDR testen** und **VFG testen**. Ist ein Programm nicht installiert, ist der Knopf grau und der Grund steht darunter. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.
 - Keine Mods oder DLL-Wechsel bei geschützten Spielen. Die Suche nach Anti-Cheat-Dateien und die Prüfung laufender Prozesse sind unvollständig, insbesondere bei getrennten Prefixes und Sandboxes. Fehlende Treffer sind keine Freigabe.
 - Ein Spiel gilt als geschützt, wenn bekannte Dateien oder Ordner eines Anti-Cheats gefunden werden oder das Steam-Spiel in der eingebauten Liste von [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet) mit einem Anti-Cheat steht. Die Liste ist eine Momentaufnahme und unvollständig. VAC und FairFight prüfen anders und führen nur zu einem Hinweis. Auch dort keine veränderten Dateien online verwenden.
-- Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften `nvngx`-DLLs und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt.
+- Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften `nvngx`-DLLs und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt. Unter **Spiele** steht „Unvollständige Prüfung“ mit der betroffenen Stelle und einer Lösung. Danach **Neu prüfen** wählen.
 - Unlocks gehören zur Grafikkarte und nicht zum Spielprofil. Sie stehen auf der eigenen Seite [Unlocks](#unlocks). Die App erkennt sie und schreibt auf Wunsch ein Skript zum Einrichten oder Zurücknehmen. Ausführen musst du es selbst im Terminal.
 
 ## Unlocks
@@ -311,6 +326,8 @@ Unter **Messungen** Szene und Auflösung eintragen. Den Messpunkt nur dann als g
 
 Die FPS je Lauf ergeben sich aus der mittleren Frametime. Das 1%-Low verwendet die mittlere Dauer der langsamsten 1 % aller erfassten Frames. p99 benennt die 99. Perzentile der Framezeiten. Die Empfehlung setzt mindestens zwei stabile Gruppen mit je drei Läufen, einen bekannten Messpunkt, getrennte FPS-Bereiche und vergleichbare 1%-Lows voraus. Geänderte erkannte Treiber, Spielbuilds und Runner werden getrennt ausgewertet. Fehlende Versionsinformationen bei manuellen Installationen im Szenarionamen ergänzen.
 
+Ist die Messdatei eines Spiels beschädigt, überschreibt die App sie nicht. Die Seite nennt Ort und Grund. **Datei beiseitelegen und neu beginnen** benennt sie um, sie bleibt mit der Endung `.bad` im selben Ordner.
+
 **Als Entwurf laden** holt die gemessene Variante zurück. Die vorgemerkten Dateien im Katalog prüfen. Danach das Profil aktivieren. Der Tensorvergleich berechnet die relative Änderung zweier extern gemessener Durchsätze. Die App misst keine Eingabelatenz und startet keinen CUDA-Benchmark.
 
 ## Sicherungen und Daten
@@ -324,6 +341,22 @@ Nach einem Abbruch **Sicherungen** öffnen. Ein unterbrochener Vorgang ist gelb 
 - **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien. Während Steam die Dateien des Spiels ändert, wartet die Wiederherstellung. Ein nur vorgemerktes Update stört sie nicht.
 - **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel deinstalliert wurde. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
 
-Ist das Protokoll einer Sicherung nicht lesbar, steht sie ganz oben mit Ordner und Grund. Die App kann dann nicht wissen, ob ein Wechsel offen ist. Nennt der lesbare Rest noch das Spiel, sind dessen Start über den Profilstarter und weitere Wechsel gesperrt. Zuerst die Spieldateien im Launcher prüfen lassen, dann **Spiel freigeben** wählen. Die App merkt sich die Freigabe in einer zusätzlichen Datei. Protokoll und Sicherungskopien bleiben unverändert. Ist das Spiel nicht mehr zu erkennen, bleibt es beim Hinweis.
+Ist das Protokoll einer Sicherung nicht lesbar, steht sie ganz oben mit Ordner und Grund. Die App kann dann nicht wissen, ob ein Wechsel offen ist. Nennt der lesbare Rest noch das Spiel, sind dessen Start über den Profilstarter und weitere Wechsel gesperrt. Zuerst die Spieldateien im Launcher prüfen lassen, dann **Spiel freigeben** wählen. Die App merkt sich die Freigabe in einer zusätzlichen Datei. Protokoll und Sicherungskopien bleiben unverändert. Ist das Spiel nicht mehr zu erkennen, hält die App vorsorglich alle fertigen Sicherungen und den ganzen Katalog fest, bis du **Gesehen, Aufräumen erlauben** wählst.
 
 Steht ein Vorgang auf „Durch spätere Wechsel erledigt“, ist die Datei danach zum Original zurückgekehrt oder durch ein Spielupdate ersetzt worden. Er lässt sich nicht mehr zurücknehmen, damit keine neuere Spieldatei überschrieben wird. Steht ein Vorgang auf „Vorbereitung“, endete er vor dem ersten Wechsel. Die Spieldateien sind dann unverändert, es ist nichts zu tun.
+
+### Sicherungen aufräumen
+
+Jeder Wechsel legt eine eigene Sicherung an, mit bis zu 60 MB je Datei. Oben auf der Seite **Sicherungen** steht, wie viel Platz sie belegen und wie viel davon nicht mehr benötigt wird. Solche Sicherungen lassen sich einzeln mit **Entfernen** oder gesammelt mit **Nicht mehr benötigte entfernen** löschen, jeweils nach einer Rückfrage. Spieldateien ändern sich dabei nicht. Während eines Wechsels oder Spielstarts ist das Entfernen gesperrt.
+
+Bei jeder anderen Sicherung steht, warum sie bleibt:
+
+- Der Wechsel gilt noch oder ist unterbrochen. Nach **Wiederherstellen** lässt sie sich entfernen. Das gilt auch, wenn ein Spielupdate die Datei inzwischen ersetzt hat. **Wiederherstellen** lässt die neue Datei dann unverändert.
+- Der Spielordner fehlt oder ist leer. Zuerst das Laufwerk einhängen und die Seite neu öffnen. Ein deinstalliertes Spiel erkennt die App daran, dass daneben noch andere Ordner liegen. Bei Steam genügt der Ordner `steamapps/common`.
+- Im Spiel liegt noch die eingewechselte Version, obwohl der Vorgang abgeschlossen ist, oder ein späterer Wechsel baut auf ihr auf.
+- Ein anderes Protokoll ist nicht lesbar und könnte zu diesem Spiel gehören.
+- Eine andere Sicherung braucht dieselbe Datei, und ihre eigene Kopie ist beschädigt.
+- Ein Profil verlangt diese Version, und im Katalog fehlt sie.
+- Die Datei im Spiel lässt sich nicht lesen.
+
+Gelöscht werden nur die gesicherten Dateien. Das kleine Protokoll bleibt im Datenordner, erscheint aber nicht mehr in der Liste. Daran erkennt die App weiterhin, welche Datei das Original des Spiels ist. Sicherungen mit unlesbarem Protokoll entfernt die App nie. Bricht das Entfernen ab, bleibt der Eintrag stehen und lässt sich noch einmal entfernen.

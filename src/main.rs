@@ -4,6 +4,7 @@ mod bench;
 mod book;
 mod catalog;
 mod confirm;
+mod evidence;
 mod launch;
 mod library;
 mod notify;

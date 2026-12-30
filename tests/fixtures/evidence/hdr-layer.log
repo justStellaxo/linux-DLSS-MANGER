@@ -1,0 +1,4 @@
+nvhdr[200] [900.500000] info  nv-hdr-vk 0.1.0 in Game (x64).exe (no Steam app id), @UTC@ UTC
+nvhdr[200] [900.500100] info  settings: enabled=on peak_nits=1000 middle_grey=50 contrast=0 saturation=0 paper_white_nits=203 sdr_transfer=srgb compare=off
+nvhdr[200] [905.500000] info  device 1 swapchain 1: 2560x1440 B8G8R8A8Srgb SrgbNonLinear converted to HDR10 (3 images, Wayland surface, metadata for 1000 nits)
+nvhdr[200] [906.500000] info  device 1 swapchain 1: converted by TrueHDR from present 61

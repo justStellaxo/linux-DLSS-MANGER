@@ -1,0 +1,17 @@
+---------- @LOCAL@ ----------
+1201.004:0120:0124:info:nvapi64:DXVK-NVAPI v0.9.3 NVAPI gcc 14.2.0 x86_64 release (Game (x64).exe)
+1201.010:0120:0124:info:nvapi64:NVML loaded and initialized successfully
+1201.012:0120:0124:info:nvapi64:NvAPI Device: NVIDIA GeForce RTX 3080 (620.73.4)
+1201.013:0120:0124:info:nvapi64:NvAPI Output: \\.\DISPLAY1
+1201.013:0120:0124:info:nvapi64:Set ShowDlssIndicator in registry to 0x400
+1201.013:0120:0124:info:nvapi64:<-NvAPI_Initialize: OK
+1203.400:0120:0130:info:nvapi64:Applying the following DRS settings when requested by the application (4 total):
+1203.400:0120:0130:info:nvapi64:    0x10e41e01/Enable DLSS-SR override = 0x1
+1203.400:0120:0130:info:nvapi64:    0x10e41df3/Override DLSS-SR presets = 0xb
+1203.401:0120:0130:info:nvapi64:    0x10afb768/Override DLSS-SR performance mode = 0x2
+1203.401:0120:0130:info:nvapi64:    0x10e41e02/Enable DLSS-RR override = 0x1
+1203.402:0120:0130:info:nvapi64:<-NvAPI_DRS_GetSetting (0x10e41e01/Enable DLSS-SR override = 0x1): OK
+1203.402:0120:0130:info:nvapi64:<-NvAPI_DRS_GetSetting (0x10e41df3/Override DLSS-SR presets = 0xb): OK
+1203.403:0120:0130:info:nvapi64:<-NvAPI_DRS_GetSetting (0x10afb768/Override DLSS-SR performance mode = 0x1): OK
+1203.404:0120:0130:info:nvapi64:<-NvAPI_DRS_GetSetting (0x10e41e03/Enable DLSS-FG override): Setting not found
+1203.404:0120:0130:info:nvapi64:<-NvAPI_DRS_GetSetting (0x1057eb71/Preferred performance state): Setting not found

@@ -1,0 +1,10 @@
+nvvfg[100] [500.000000] info  nv-vfg-vk 0.1.0 in Game (x64).exe (steam:570), 2026-01-02 10:00:00 UTC
+nvvfg[100] [500.000100] info  settings: enabled=on multiplier=4 quality=medium shot_change_detection=on
+nvvfg[100] [501.000000] info  device 1 swapchain 1: 1920x1080 B8G8R8A8Unorm SrgbNonLinear with frame generation (4x, medium)
+nvvfg[200] [900.500000] info  nv-vfg-vk 0.1.0 in Game (x64).exe (steam:570), @UTC@ UTC
+nvvfg[200] [900.500100] info  settings: enabled=on multiplier=2 quality=medium shot_change_detection=on
+nvvfg[300] [901.000000] info  nv-vfg-vk 0.1.0 in other.exe (steam:999), @UTC@ UTC
+nvvfg[300] [901.000100] info  settings: enabled=on multiplier=3 quality=high shot_change_detection=on
+nvvfg[200] [905.500000] info  device 1 swapchain 1: 2560x1440 B8G8R8A8Srgb SrgbNonLinear with frame generation (2x, medium)
+nvvfg[300] [906.000000] info  device 1 swapchain 1: 1280x720 B8G8R8A8Unorm SrgbNonLinear without frame generation, reason=no-sdk: NVIDIA's VFX SDK with the Video Frame Generation feature was not found.
+nvvfg[200] [960.500000] info  device 1 swapchain 1 destroyed: frames_generated=3300 frames_skipped=2 multiplier=2 generation_us=2100 refresh_us=6900 state=generating

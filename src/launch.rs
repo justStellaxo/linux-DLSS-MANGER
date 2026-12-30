@@ -340,12 +340,19 @@ pub fn data() -> Result<PathBuf> {
         return storage::directory();
     };
     let dir = dir.join("dlss-manager");
-    ensure!(
-        dir.join("profiles").is_dir(),
-        "Steam läuft als Flatpak und sieht die Profile nicht. Im DLSS Manager das Spiel unter „Profile“ öffnen und den Schritten für das Flatpak folgen. Gesucht wurde in {}",
-        dir.display()
-    );
-    Ok(dir)
+    if dir.join("profiles").is_dir() {
+        return Ok(dir);
+    }
+    // The steps in the app only exist for Steam.
+    let id = std::env::var("FLATPAK_ID").unwrap_or_default();
+    let help = if id == flatpak::ID {
+        "Steam läuft als Flatpak und sieht die Profile nicht. Im DLSS Manager das Spiel unter „Profile“ öffnen und den Schritten für das Flatpak folgen.".into()
+    } else {
+        format!(
+            "Der Launcher läuft als Flatpak ({id}) und sieht die Profile nicht. Als Flatpak unterstützt DLSS Manager bisher nur Steam. Den Profilstarter dort wieder austragen, dann startet das Spiel ohne Profil."
+        )
+    };
+    bail!("{help} Gesucht wurde in {}", dir.display())
 }
 /// Replaces this process with the game. Returns only if that was not possible.
 pub fn run(data: Result<PathBuf>, key: &str, args: Vec<OsString>) {

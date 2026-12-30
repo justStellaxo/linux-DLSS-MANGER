@@ -5,9 +5,9 @@ Zieltermin 23. Januar 2027. Die Prüfung umfasst den Standardpfad auf realer Har
 ## Reproduzierbare lokale Prüfung
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --no-fail-fast
 cargo build --release --locked
 target/release/dlss-manager --version
 target/release/dlss-manager --diagnose
@@ -16,7 +16,7 @@ target/release/dlss-manager --smoke-test
 ./packaging/check-install.sh dlss-manager-1.0.0-alpha.1-linux-x86_64.tar.gz
 ```
 
-Der Fenstertest öffnet auf einem vorhandenen Desktop alle acht Seiten und schließt anschließend. Die regulären Tests verwenden temporäre Ordner, synthetische Spiele, Treiber und CSV-Daten. Zwei zusätzliche Tests laufen getrennt.
+Der Fenstertest öffnet auf einem vorhandenen Desktop alle acht Seiten und schließt anschließend. `check-install.sh` prüft Installation, Update über eine ältere Version und Deinstallation in einem temporären Benutzerverzeichnis. Die regulären Tests verwenden temporäre Ordner, synthetische Spiele, Treiber und CSV-Daten. Zwei zusätzliche Tests laufen getrennt.
 
 - `cargo test --locked live_catalog -- --ignored` kontaktiert GitHub und prüft die offizielle FG-Version aus dem NVIDIA-Tag v310.9.16.
 - `DLSS_TEST_DLLS="$PWD/testdata" cargo test --locked real_dll_transaction -- --ignored` liest aus dem angegebenen Verzeichnis die drei x86-64-DLLs von NVIDIA. Die Tests verändern ausschließlich Kopien im temporären Verzeichnis. Sie starten keine DLL. Die Daten gehören nicht in Git.
@@ -28,6 +28,7 @@ Erfassen, welche GPU und welcher Bildschirm tatsächlich für das Spiel benutzt 
 | Fall | Vorgehen | Erwartetes Ergebnis |
 |---|---|---|
 | Paket | Prüfsumme, Installation, Start, erneute Installation mit gespeichertem Profil | Desktop-Eintrag funktioniert. Profil und Sicherungen bleiben erhalten. |
+| Deinstallation | Profilstarter in Steam eintragen, eine DLL tauschen, `dlss-manager-uninstall` starten. Danach mit `--delete-data` vor und nach der Wiederherstellung. | Das Spiel wird genannt. Daten bleiben ohne Option erhalten und werden mit getauschter DLL nicht gelöscht. |
 | Steam | Zweite Bibliothek und Flatpak getrennt prüfen | Spiel, Build, Installationsort und Prefix korrekt oder als unbekannt ausgewiesen. |
 | Andere Launcher | Je ein Spiel von Heroic, Faugus, Lutris und Bottles und eine lokale Desktop-Datei | Ordner stimmen. Desktop-Befehle werden beim Scan niemals ausgeführt. |
 | Treiber | NVIDIA Open, nvdriver mit Bridge und Nouveau/NVK unter getrennten Testbedingungen | Bindung pro PCI-Gerät, Modulvariante, Vulkan und fehlende Rechte korrekt angezeigt. |

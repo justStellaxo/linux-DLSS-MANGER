@@ -516,7 +516,7 @@ impl Manager {
         for layer in &system::LAYER_TOOLS {
             if system::find_layer_tool(layer.program).is_none() {
                 ui.weak(format!(
-                    "{} testen ist nicht möglich: „{}“ aus {} ist nicht installiert. Nur nötig für {}.",
+                    "„{} testen“ ist grau, weil das Programm {} aus dem Projekt {} nicht installiert ist. Nur nötig für {}.",
                     layer.label, layer.program, layer.folder, layer.purpose
                 ));
             }
@@ -688,7 +688,7 @@ mod window {
         storage::save(&data.join("backups/1/journal.json"), &journal).unwrap();
         let start = Report {
             time: 1,
-            game: root.clone(),
+            game: t.path().join("Anderes Spiel"),
             profile: "Leise".into(),
             outcome: Outcome::Blocked,
             notes: vec!["Grund".into()],
@@ -698,6 +698,9 @@ mod window {
         app.starts_read = None;
         assert!(shown(&mut app, "DLL-Wechsel unterbrochen · Mein Spiel"));
         assert!(shown(&mut app, "Spielstart angehalten") && shown(&mut app, "Grund"));
+        // The interrupted swap already explains why the same game was stopped.
+        app.starts.1.as_mut().unwrap().game = root;
+        assert!(!shown(&mut app, "Spielstart angehalten"));
         assert!(!shown(&mut app, "Keine offenen Punkte"));
         click(&mut app, &ctx, "Zu den Sicherungen");
         assert_eq!(app.page, 6);

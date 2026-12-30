@@ -50,6 +50,13 @@ impl Overview {
         }
     }
 }
+/// One line of a list, without the height that buttons need.
+fn row(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.horizontal_wrapped(body)
+    });
+}
 /// A problem with the page that solves it. Returns whether that page was chosen.
 fn problem(ui: &mut Ui, title: &str, text: &str, action: &str) -> bool {
     ui.colored_label(AMBER, title);
@@ -120,7 +127,7 @@ impl Manager {
             .starts
             .1
             .clone()
-            .filter(|r| r.outcome != Outcome::Started);
+            .filter(|r| r.outcome != Outcome::Started && !interrupted.contains(&r.game));
         let unlock = self.unlocks.has_open_checks();
         if interrupted.is_empty() && start.is_none() && !unlock {
             if !self.overview.fresh {
@@ -136,12 +143,14 @@ impl Manager {
                 if problem(ui, &title, text, "Zu den Sicherungen") {
                     self.page = 6
                 }
+                ui.add_space(6.);
             }
             if let Some(r) = start {
                 start_report(ui, &r);
                 if ui.link("Zum Profil").clicked() {
                     self.open_game(ui, &r.game, 3)
                 }
+                ui.add_space(6.);
             }
             if unlock
                 && problem(
@@ -213,7 +222,7 @@ impl Manager {
         }
         let mut opened = None;
         for (root, profile) in self.overview.active.iter().take(SHOWN) {
-            ui.horizontal_wrapped(|ui| {
+            row(ui, |ui| {
                 if ui
                     .link(self.game_name(root))
                     .on_hover_text(root.display().to_string())
@@ -238,7 +247,7 @@ impl Manager {
         } else {
             let mut selected = None;
             for g in self.games.iter().take(SHOWN) {
-                ui.horizontal_wrapped(|ui| {
+                row(ui, |ui| {
                     if ui.link(&g.name).clicked() {
                         selected = Some(g.clone())
                     }

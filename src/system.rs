@@ -290,16 +290,16 @@ fn series(text: &str) -> Option<u8> {
 fn series_advice(series: u8) -> &'static str {
     match series {
         20 => {
-            "Super Resolution mit Modell K testen. FG-Mods für Turing sind experimentell.\nDatentypen: FP16, kein natives BF16"
+            "Super Resolution mit Modell K testen. Mods für Frame Generation auf Turing sind experimentell.\nDatentypen für KI: FP16, kein natives BF16"
         }
         30 => {
-            "Super Resolution mit Modell K testen. VFG oder experimentelle Ampere-Mods prüfen.\nDatentypen: FP16, BF16, TF32"
+            "Super Resolution mit Modell K testen. VFG oder experimentelle Ampere-Mods prüfen.\nDatentypen für KI: FP16, BF16, TF32"
         }
         40 => {
-            "DLSS FG 2× bei Spielunterstützung oder Smooth Motion. MFG per Mod ist experimentell.\nDatentypen: FP16, BF16, TF32"
+            "DLSS Frame Generation 2× bei Spielunterstützung oder Smooth Motion. Multi Frame Generation per Mod ist experimentell.\nDatentypen für KI: FP16, BF16, TF32"
         }
         _ => {
-            "DLSS MFG bis 6× bei passender Integration. Dynamisches MFG unter Proton prüfen.\nDatentypen: FP16, BF16, TF32"
+            "DLSS Multi Frame Generation bis 6× bei Spielunterstützung. Den dynamischen Modus unter Proton prüfen.\nDatentypen für KI: FP16, BF16, TF32"
         }
     }
 }
@@ -523,7 +523,10 @@ mod tests {
             ]
         );
         let text = s.report();
-        assert!(text.contains("RTX 5060 Ti · Blackwell\nDLSS MFG"), "{text}");
+        assert!(
+            text.contains("RTX 5060 Ti · Blackwell\nDLSS Multi"),
+            "{text}"
+        );
         assert!(
             text.contains("RTX 3060 Ti · Ampere\nSuper Resolution"),
             "{text}"

@@ -13,12 +13,41 @@ cd dlss-manager-1.0.0-alpha.1-linux-x86_64
 ./install.sh
 ```
 
-Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstellt einen Menüeintrag. Die Lizenz und die Hinweise zu den eingebundenen Paketen liegen danach unter `~/.local/share/doc/dlss-manager/`, bei gesetztem `XDG_DATA_HOME` unter `doc/dlss-manager/` in diesem Ordner. Ein erneuter Aufruf aktualisiert das Programm. Die Binärdatei ist für die Linux-Systembibliotheken des Build-Rechners erstellt. Bei einer älteren glibc lokal aus dem Quellcode bauen.
+Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstellt einen Menüeintrag. Die Lizenz und die Hinweise zu den eingebundenen Paketen liegen danach unter `~/.local/share/doc/dlss-manager/`, bei gesetztem `XDG_DATA_HOME` unter `doc/dlss-manager/` in diesem Ordner. Ein erneuter Aufruf aktualisiert das Programm, Profile und Sicherungen bleiben erhalten. Läuft DLSS Manager dabei noch, arbeitet das offene Fenster bis zum Neustart mit der alten Version weiter. Der Installer sagt das und meldet auch, wenn `~/.local/bin` nicht im Suchpfad (`PATH`) steht. Der Menüeintrag funktioniert dann trotzdem. Fehlen Schreibrechte in einem der Ordner, bricht er vor der ersten Änderung ab. Mit `sudo` oder als root startet er nicht. Die Binärdatei ist für die Linux-Systembibliotheken des Build-Rechners erstellt. Bei einer älteren glibc lokal aus dem Quellcode bauen.
+
+## Deinstallation
+
+Vor dem Entfernen drei Dinge erledigen, solange das Programm noch da ist:
+
+1. **Profilstarter aus Steam löschen.** Steht der Starter in den Startoptionen eines Spiels, startet das Spiel ohne DLSS Manager nicht mehr. Den Eintrag in Steam unter *Eigenschaften → Allgemein → Startoptionen* entfernen. Welche Spiele betroffen sind, zeigt `dlss-manager --starters`.
+2. **Originale zurückholen.** Getauschte DLLs bleiben sonst im Spiel. Unter **Sicherungen** die Wechsel wiederherstellen. Welche Dateien noch getauscht sind, zeigt `dlss-manager --swapped`.
+3. **Unlocks zurücknehmen**, falls eingerichtet. Module im System entfernt die Deinstallation nicht. Der Weg steht auf der Seite [Unlocks](#unlocks).
+
+Dann das mitinstallierte Skript starten. Es braucht das Archiv nicht mehr.
+
+```sh
+~/.local/bin/dlss-manager-uninstall
+```
+
+Das Skript nennt zuerst die Spiele mit Profilstarter und fragt dann nach. Es liest dafür Steams Dateien `localconfig.vdf` und `shortcuts.vdf` und ändert sie nicht. Läuft Steam gerade, kann die Liste veraltet sein. Spiele mit gespeichertem Profil, bei denen kein Starter gefunden wurde, stehen gesondert darunter. Solange DLSS Manager läuft, wird nichts entfernt.
+
+Entfernt werden das Programm, der Menüeintrag, das Symbol, die beiden Lizenzdateien und das Skript selbst. Liegt einer dieser Ordner hinter einer Verknüpfung an einem anderen Ort, bleibt die Datei dort und das Skript nennt sie. War `XDG_DATA_HOME` bei der Installation gesetzt, muss es hier genauso gesetzt sein.
+
+Deine Daten bleiben erhalten. Das Skript nennt den Ordner, siehe [Sicherungen und Daten](#sicherungen-und-daten).
+
+| Option | Wirkung |
+|---|---|
+| `--yes` | Entfernt ohne Rückfrage. Die eigenen Daten bleiben. |
+| `--delete-data` | Löscht zusätzlich den ganzen Datenordner mit Profilen, Sicherungen, Katalog, Messungen und Unlock-Skripten. Dafür musst du immer `LOESCHEN` eintippen. |
+
+`--delete-data` lehnt ab, solange eine Sicherung noch gebraucht wird oder ihr Protokoll nicht lesbar ist. Ohne die Sicherungen gäbe es keinen Weg zurück zu den Originalen. Das gilt auch, wenn das Laufwerk mit dem Spiel gerade nicht eingehängt ist. Ist das Spiel deinstalliert, unter **Sicherungen** den Vorgang mit **Aktuellen Stand übernehmen** abschließen. Wer die Daten erst später löschen will, startet `./uninstall.sh --delete-data` aus dem entpackten Archiv.
+
+`dlss-manager --swapped` und `--starters` lesen nur. `--swapped` endet mit Code 0, wenn keine Dateien getauscht sind, mit Code 3, wenn doch, und mit Code 1, wenn sich das nicht klären lässt.
 
 ## Erste Schritte
 
 1. **Spiele** öffnen und das Spiel auswählen. Steam wird über die Bibliotheken und App-Manifeste gelesen. Dazu kommen Spiele, die in Steam von Hand hinzugefügt wurden. Proton, Steam Linux Runtime und andere Werkzeuge erscheinen nicht in der Liste. Für Heroic, Faugus, Bottles, Lutris und lokale Desktop-Einträge liest die App unterstützte JSON-, YAML- oder Desktop-Dateien. Befehle daraus führt sie nie aus. Fehlt ein Titel, über **Ordner** das vollständige Spielverzeichnis hinzufügen. Nennt ein Launcher nur das Programm, zum Beispiel in `bin/x64`, sucht die App den Spielordner darüber. Lässt er sich nicht sicher bestimmen, durchsucht sie auch die umgebenden Ordner, aber nie über den Bibliotheksordner, das Benutzerverzeichnis, das Laufwerk oder `Program Files` hinaus.
-2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Freischaltungen für NVIDIA-Karten stehen daneben unter **Unlocks**. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
+2. **System** zeigt Kernelmodule, PCI-Bindung, NVIDIA- und Vulkan-Angaben, Layer-Manifeste und Programme. Fehlende Informationen bleiben offen. Freischaltungen für NVIDIA-Karten stehen daneben unter **Unlocks**. Die Empfehlungen richten sich nach dem Chip jeder erkannten Karte. Für die Textansicht dient `dlss-manager --diagnose`. Der Bericht wird lokal erstellt und kann Geräte- und Treiberdaten enthalten.
 3. **DLL-Katalog** öffnen. Erst auf Anforderung lädt die App Release-Metadaten von GitHub und einzelne x86-64-Laufzeiten aus dem Release-Tag von NVIDIA/DLSS. Alte Tags enthalten teilweise nur SR. Langsame Verbindungen sind kein Problem. Die App zeigt den Fortschritt, und der Download lässt sich abbrechen. Von selbst endet er erst, wenn 30 Sekunden lang keine Daten ankommen. Lokale ZIP-Archive und DLLs werden ebenfalls akzeptiert. Nur Dateien aus vertrauenswürdiger Quelle verwenden. Der Manager prüft PE-Architektur, Exportnamen, Produktversion und SHA-256. Er verifiziert keine Authenticode-Signaturen.
 4. Für jede gefundene Datei festlegen, welche Version das Profil verwendet. **Original des Spiels** steht für die Datei, die das Spiel selbst mitbringt. Auch die installierte Version lässt sich fixieren. Bei mehreren Kopien anhand des relativen Pfads entscheiden. Im Katalog wird nur ausgewählt, getauscht wird noch nichts. Die App kann eine fehlende Engine-Integration durch einen DLL-Wechsel nicht ergänzen. Native Linux-Bibliotheken mit der Endung `.so` werden im Inventar aufgeführt und bleiben unverändert.
 5. **Profile** öffnen. Eine Vorlage oder ein vorhandenes Profil als Ausgangspunkt wählen, Einstellungen anpassen und einen Namen vergeben. Eine Vorlage setzt die DLL-Auswahl auf **Original des Spiels** zurück, deshalb zuerst die Vorlage und danach die Versionen im Katalog wählen. **Speichern** merkt sich das Profil. Spieldateien und aktives Profil bleiben dabei, wie sie sind.
@@ -129,7 +158,7 @@ Video FG, lsfg-vk, Smooth Motion und TrueHDR sind Vulkan-Layer und hängen nicht
 - Für lokale DLL-Pins die Quelle **Lokale Spieldateien** wählen. GE/CachyOS-Upgrade und NGX-Updater sind alternative Quellen.
 - Modus, SR- und RR-Modell sind getrennt. Auf RTX 20 und 30 mit K beginnen. Für die Wirksamkeitskontrolle die DLSS-Anzeige im Spiel verwenden. Ein gesetzter Wert in der Startvorschau dokumentiert die Anforderung.
 - Nur einen Erzeuger für Zwischenbilder verwenden. Bei externen Verfahren das integrierte FG deaktivieren. DLSS FG benötigt passende Spielunterstützung, Smooth Motion oder VFG arbeiten auf dem fertigen Bild. DLSS Unlocked, OptiScaler, dlssg-open, SM86 und lsfg-vk erfordern eine passende externe Installation. Für Proxy-Mods den tatsächlich installierten Dateinamen wählen. Den internen Mod-Modus im zugehörigen Menü einstellen.
-- TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` lassen sich unter **System** gezielt aufrufen. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.
+- TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` starten unter **System** mit **TrueHDR testen** und **VFG testen**. Ist ein Programm nicht installiert, ist der Knopf grau und der Grund steht darunter. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.
 - Keine Mods oder DLL-Wechsel bei geschützten Spielen. Die Suche nach Anti-Cheat-Dateien und die Prüfung laufender Prozesse sind unvollständig, insbesondere bei getrennten Prefixes und Sandboxes. Fehlende Treffer sind keine Freigabe.
 - Ein Spiel gilt als geschützt, wenn bekannte Dateien oder Ordner eines Anti-Cheats gefunden werden oder das Steam-Spiel in der eingebauten Liste von [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet) mit einem Anti-Cheat steht. Die Liste ist eine Momentaufnahme und unvollständig. VAC und FairFight prüfen anders und führen nur zu einem Hinweis. Auch dort keine veränderten Dateien online verwenden.
 - Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften DLSS-Dateien und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt.
@@ -223,5 +252,3 @@ Nach einem Abbruch **Sicherungen** öffnen. Ein unterbrochener Vorgang ist gelb 
 - **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel deinstalliert wurde. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
 
 Steht ein Vorgang auf „Durch spätere Wechsel erledigt“, ist die Datei danach zum Original zurückgekehrt oder durch ein Spielupdate ersetzt worden. Er lässt sich nicht mehr zurücknehmen, damit keine neuere Spieldatei überschrieben wird. Steht ein Vorgang auf „Vorbereitung“, endete er vor dem ersten Wechsel. Die Spieldateien sind dann unverändert, es ist nichts zu tun.
-
-Vor einer Deinstallation zuerst die gewünschten Originale wiederherstellen und den Profilstarter aus den Steam-Optionen entfernen. Dann die Binärdatei `~/.local/bin/dlss-manager` entfernen, außerdem unter dem Benutzer-Datenverzeichnis den Menüeintrag `applications/dlss-manager.desktop`, das Symbol `icons/hicolor/scalable/apps/dlss-manager.svg` und den Ordner `doc/dlss-manager/` mit den Lizenztexten. Die Sicherungen gesondert aufbewahren.

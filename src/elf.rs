@@ -33,8 +33,8 @@ fn soname(data: &[u8]) -> Option<String> {
     let dynamic = segments.iter().find(|s| number(s, 0, 4) == Some(2))?;
     let dynamic = slice(data, number(dynamic, 8, 8)?, number(dynamic, 32, 8)?)?;
     let entry = |tag| {
-        let mut all = dynamic.chunks_exact(16);
-        let found = all.find(|e| number(e, 0, 8) == Some(tag))?;
+        let mut all = dynamic.as_chunks::<16>().0.iter();
+        let found = all.find(|e| number(&e[..], 0, 8) == Some(tag))?;
         number(found, 8, 8)
     };
     // DT_STRTAB is an address in memory. Find the segment that puts it there.

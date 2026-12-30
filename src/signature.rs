@@ -206,7 +206,7 @@ fn layout(data: &[u8]) -> Result<Layout<'_>, Fault> {
             _ => return None,
         })?;
         let known = data.get(pe..pe + 4)? == b"PE\0\0" && number(data, directory - 36)? > 4;
-        Some((optional + 64, directory)).filter(|_| known)
+        known.then_some((optional + 64, directory))
     };
     let (checksum, directory) = header().ok_or_else(|| unknown("kein vollständiges PE-Abbild"))?;
     let incomplete = || unknown("kein vollständiges PE-Abbild");

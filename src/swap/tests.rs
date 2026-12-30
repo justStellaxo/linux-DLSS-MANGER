@@ -87,10 +87,18 @@ fn reset_hooks() {
 
 #[test]
 fn synthetic_library_is_accepted() {
-    for (kind, name) in library::NAMES.iter().enumerate() {
-        let b = dll(name, [310, 9, 16, 1], b"tail");
-        assert_eq!(catalog::inspect(kind, &b).unwrap(), "310.9.16.1");
-        assert!(catalog::inspect((kind + 1) % 3, &b).is_err());
+    let names = library::NAMES;
+    for (kind, name) in names.iter().enumerate() {
+        let native = family(kind) == Family::Native;
+        let b = match native {
+            true => crate::elf::library(&format!("{name}.310.9.16"), true, b""),
+            false => dll(name, [310, 9, 16, 1], b"tail"),
+        };
+        let version = if native { "310.9.16" } else { "310.9.16.1" };
+        assert_eq!(catalog::inspect(kind, &b).unwrap(), version);
+        for other in (0..names.len() + 1).filter(|k| *k != kind) {
+            assert!(catalog::inspect(other, &b).is_err());
+        }
     }
 }
 #[test]
@@ -578,6 +586,281 @@ fn rejects_symlink_and_outside() {
     assert!(validate(&game, &p).is_err());
     assert!(validate(&game, &alias).is_err());
 }
+fn change(path: &Path, after: &Item) -> Change {
+    let before = catalog::read(path).map(|(_, i)| i).unwrap_or(Item {
+        kind: after.kind,
+        ..Default::default()
+    });
+    Change {
+        path: path.into(),
+        before,
+        after: after.clone(),
+    }
+}
+#[test]
+fn origin_decides_what_is_swapped_in() {
+    use crate::signature::testca::{Style, sign};
+    let t = setup();
+    let file = |tail: &[u8]| dll(library::NAMES[2], [310, 10, 0, 0], tail);
+    let path = &t.changes[0].path;
+    // A signature that no longer matches is refused at import and at the swap.
+    let good = sign(file(b""), &Style::default());
+    let mut bad = good.clone();
+    bad[0x300] ^= 1;
+    let e = catalog::store(&t.data, 2, &bad, "Test").unwrap_err();
+    assert!(e.to_string().contains("verändert"), "{e}");
+    let unsigned = catalog::store(&t.data, 2, &file(b"mod"), "Test").unwrap();
+    assert!(unsigned.waiting());
+    let e = t.apply(&[change(path, &unsigned)]).unwrap_err().to_string();
+    assert!(e.contains("Trotzdem verwenden"), "{e}");
+    catalog::accept(&t.data, &unsigned.sha).unwrap();
+    t.apply(&[change(path, &unsigned)]).unwrap();
+    // The answer survives another import of the same file.
+    assert!(
+        catalog::store(&t.data, 2, &file(b"mod"), "Test")
+            .unwrap()
+            .accepted
+    );
+    let genuine = catalog::store(&t.data, 2, &good, "Test").unwrap();
+    assert!(!genuine.waiting() && !genuine.accepted);
+    t.apply(&[change(path, &genuine)]).unwrap();
+    assert!(t.holds(0, &genuine.sha));
+    // An edited catalog entry does not help a broken file.
+    let sha = hash(&bad);
+    let dir = t.data.join("catalog").join(&sha);
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(library::NAMES[2]), &bad).unwrap();
+    let forged = Item {
+        sha,
+        accepted: true,
+        ..genuine.clone()
+    };
+    storage::save(&dir.join("item.json"), &forged).unwrap();
+    let e = t.apply(&[change(path, &forged)]).unwrap_err().to_string();
+    assert!(e.contains("beschädigt"), "{e}");
+    assert!(catalog::accept(&t.data, &"0".repeat(64)).is_err());
+}
+#[test]
+fn entries_of_earlier_versions_are_checked_later() {
+    let t = setup();
+    let item = &t.changes[0].after;
+    let file = item.path(&t.data).with_file_name("item.json");
+    let old = format!(
+        r#"{{"kind":2,"version":"310.9.16.0","sha":"{}","source":"Lokale Datei"}}"#,
+        item.sha
+    );
+    fs::write(&file, old).unwrap();
+    let known = || catalog::items(&t.data).remove(0);
+    assert!(catalog::outdated(&known()) && known().refusal().is_none());
+    // The swap itself does not rely on the entry.
+    assert!(t.apply(&t.changes).is_err());
+    catalog::refresh(&t.data).unwrap();
+    assert!(!catalog::outdated(&known()) && known().waiting());
+    catalog::accept(&t.data, &item.sha).unwrap();
+    t.apply(&t.changes).unwrap();
+}
+#[test]
+fn broken_original_can_be_replaced_and_returns() {
+    use crate::signature::testca::{Style, sign};
+    let t = setup();
+    let path = &t.changes[0].path;
+    let mut bad = sign(fg(b""), &Style::default());
+    bad[0x300] ^= 1;
+    fs::write(path, &bad).unwrap();
+    let there = change(path, &t.changes[0].after);
+    t.apply(std::slice::from_ref(&there)).unwrap();
+    assert_eq!(catalog::items(&t.data).len(), 1);
+    t.back(&[there]);
+    assert_eq!(fs::read(path).unwrap(), bad);
+}
+#[test]
+fn streamline_is_swapped_as_a_set() {
+    use crate::signature::testca::{Style, sign};
+    let t = setup();
+    let names = ["sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll"];
+    let dir = t.game.join("a");
+    let file = |name: &str, minor| sign(dll(name, [2, minor, 0, 0], b""), &Style::default());
+    let mut changes = Vec::new();
+    for name in names {
+        let path = dir.join(name);
+        fs::write(&path, file(name, 7)).unwrap();
+        let kind = component(&path).unwrap();
+        let new = catalog::store(&t.data, kind, &file(name, 10), "Test").unwrap();
+        changes.push(change(&path, &new));
+    }
+    let e = t.apply(&changes[..2]).unwrap_err().to_string();
+    assert!(e.contains("verschiedener Versionen"), "{e}");
+    let kind = changes[0].after.kind;
+    let e = catalog::store(&t.data, kind, &dll(names[0], [2, 10, 0, 0], b""), "Test");
+    assert!(e.unwrap_err().to_string().contains("NVIDIA sie signiert"));
+    fs::write(dir.join("sl.nrd.dll"), "x").unwrap();
+    assert!(t.apply(&changes).is_err());
+    fs::remove_file(dir.join("sl.nrd.dll")).unwrap();
+    let backup = t.apply(&changes).unwrap();
+    assert!(
+        changes
+            .iter()
+            .all(|c| digest(&c.path).unwrap() == c.after.sha)
+    );
+    // One file alone does not return either.
+    let single = change(&changes[0].path, &changes[0].before);
+    assert!(t.apply(&[single]).is_err());
+    restore(&t.data, &backup).unwrap();
+    assert!(
+        changes
+            .iter()
+            .all(|c| digest(&c.path).unwrap() == c.before.sha)
+    );
+}
+struct Native {
+    t: Setup,
+    own: PathBuf,
+    new: [Item; 2],
+}
+/// A native game with a library, the usual link to it, and two newer versions in the catalog.
+fn native_setup() -> Native {
+    let t = setup();
+    let name = |v: &str| format!("libnvidia-ngx-dlss.so.{v}");
+    let file = |v: &str| crate::elf::library(&name(v), true, b"");
+    let own = t.game.join("a").join(name("3.7.10"));
+    fs::write(&own, file("3.7.10")).unwrap();
+    std::os::unix::fs::symlink(name("3.7.10"), t.game.join("a/libnvidia-ngx-dlss.so")).unwrap();
+    let new = ["310.1.0", "310.9.16"].map(|v| {
+        assert!(
+            catalog::store(&t.data, 14, &file(v), "Test")
+                .unwrap()
+                .waiting()
+        );
+        catalog::put(&t.data, 14, &file(v), "Test").unwrap()
+    });
+    Native { t, own, new }
+}
+impl Native {
+    fn path(&self, n: usize) -> PathBuf {
+        rules::place(&self.own, &self.new[n]).unwrap()
+    }
+    fn remove(&self, n: usize) -> Change {
+        let mut c = change(&self.path(n), &self.new[n]);
+        c.after = Item {
+            kind: 14,
+            ..Default::default()
+        };
+        c
+    }
+    fn original(&self, n: usize) -> String {
+        original(&snapshots(&self.t.data), &self.path(n), &self.new[n].sha)
+    }
+    /// The game's library and the link are as they were.
+    fn untouched(&self) -> bool {
+        let link = self.own.with_file_name("libnvidia-ngx-dlss.so");
+        catalog::read(&self.own).unwrap().1.version == "3.7.10"
+            && fs::read_link(link).unwrap() == Path::new(self.own.file_name().unwrap())
+    }
+}
+#[test]
+fn native_library_is_added_and_removed() {
+    let n = native_setup();
+    let (t, path) = (&n.t, n.path(0));
+    let dir = t.apply(&[change(&path, &n.new[0])]).unwrap();
+    let mode = path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert!(n.untouched() && n.original(0).is_empty());
+    assert_eq!(t.swapped(), std::slice::from_ref(&path));
+    // Another version replaces the added file, never the one of the game.
+    let both = [n.remove(0), change(&n.path(1), &n.new[1])];
+    let second = t.apply(&both).unwrap();
+    assert!(!path.exists() && n.path(1).exists() && n.untouched());
+    // Removing the first version has ended its series, so the way back leads to the original.
+    assert!(restore(&t.data, &dir).is_err());
+    restore(&t.data, &second).unwrap();
+    assert!(!path.exists() && !n.path(1).exists());
+    assert!(n.untouched() && t.swapped().is_empty());
+    // Removing by profile ends the series like a return to the original.
+    let dir = t.apply(&[change(&path, &n.new[0])]).unwrap();
+    t.apply(&[n.remove(0)]).unwrap();
+    assert!(!path.exists());
+    assert!(!snapshots(&t.data).iter().any(|(_, s)| s.live()));
+    assert!(restore(&t.data, &dir).is_err());
+}
+#[test]
+fn native_library_that_the_game_now_needs_stays() {
+    let n = native_setup();
+    let (t, path) = (&n.t, n.path(0));
+    let own = change(&n.own, &n.new[0]);
+    assert!(t.apply(&[own]).is_err());
+    let dir = t.apply(&[change(&path, &n.new[0])]).unwrap();
+    // The update brings the same version and removes the old file.
+    fs::remove_file(&n.own).unwrap();
+    assert!(t.apply(&[n.remove(0)]).is_err());
+    let text = restore(&t.data, &dir).unwrap();
+    assert!(text.contains("einzige Bibliothek"), "{text}");
+    assert!(path.exists());
+}
+#[test]
+fn interrupted_addition_and_foreign_files() {
+    let n = native_setup();
+    let (t, path) = (&n.t, n.path(1));
+    // The place is taken by something the scan does not know as a file.
+    std::os::unix::fs::symlink("missing", &path).unwrap();
+    assert!(t.apply(&[change(&path, &n.new[1])]).is_err());
+    assert!(path.is_symlink());
+    fs::remove_file(&path).unwrap();
+    // The disk fills up while the library is written.
+    hooks::WRITES.set(Some(0));
+    let e = t.apply(&[change(&path, &n.new[1])]).unwrap_err();
+    reset_hooks();
+    assert!(e.to_string().contains("zurückgenommen"), "{e}");
+    assert!(!path.exists() && n.untouched());
+    let dir = t.apply(&[change(&path, &n.new[1])]).unwrap();
+    let mut s = t.state(&dir);
+    s.state = SWITCHING.into();
+    storage::save(&dir.join("journal.json"), &s).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(restore(&t.data, &dir).unwrap().contains("Keine Datei"));
+    // Removal and its way back.
+    t.apply(&[change(&path, &n.new[1])]).unwrap();
+    let dir = t.apply(&[n.remove(1)]).unwrap();
+    undo(&lock(&t.data).unwrap(), &t.data, &dir).unwrap();
+    assert!(path.exists() && n.original(1).is_empty());
+}
+#[test]
+fn unreadable_journals_are_shown_and_stop_only_their_game() {
+    let t = setup();
+    let dir = t.apply(&t.changes[..1]).unwrap();
+    assert!(damaged(&t.data).is_empty());
+    let journal = dir.join("journal.json");
+    let whole = fs::read(&journal).unwrap();
+    fs::write(&journal, &whole[..whole.len() / 2]).unwrap();
+    let list = damaged(&t.data);
+    assert_eq!(
+        (list.len(), list[0].game.as_deref()),
+        (1, Some(t.game.as_path()))
+    );
+    assert!(damaged_for(&t.data, &t.game).is_some());
+    assert!(damaged_for(&t.data, &t.game.join("a")).is_some());
+    assert!(damaged_for(&t.data, Path::new("/other")).is_none());
+    let e = t.apply(&t.changes[1..]).unwrap_err().to_string();
+    assert!(e.contains(dir.to_str().unwrap()), "{e}");
+    release(&t.data, &dir).unwrap();
+    assert_eq!(fs::read(&journal).unwrap(), whole[..whole.len() / 2]);
+    assert!(dir.join("0.bak").exists());
+    assert!(damaged_for(&t.data, &t.game).is_none() && damaged(&t.data)[0].released);
+    t.apply(&t.changes[1..]).unwrap();
+    // Another damage has to be seen again.
+    fs::write(&journal, &whole[..whole.len() / 3]).unwrap();
+    assert!(!damaged(&t.data).iter().any(|d| d.dir == dir && d.released));
+    for content in [&b""[..], &[0; 99], b"{\"game\":5}", b"{\"game\":\"rel\"}"] {
+        fs::write(&journal, content).unwrap();
+        let all = damaged(&t.data);
+        assert!(all.len() == 1 && all[0].game.is_none());
+    }
+    fs::remove_file(&journal).unwrap();
+    assert_eq!(damaged(&t.data).len(), 1);
+    // Nothing was backed up yet, so nothing was changed.
+    fs::remove_file(dir.join("0.bak")).unwrap();
+    fs::remove_file(dir.join("journal.gesehen")).unwrap();
+    assert!(damaged(&t.data).is_empty());
+}
 #[test]
 #[ignore = "Needs a directory with genuine NVIDIA SR, RR and FG DLLs. Never executes them."]
 fn real_dll_transaction() {
@@ -588,15 +871,17 @@ fn real_dll_transaction() {
     fs::create_dir(&game).unwrap();
     fs::create_dir(&data).unwrap();
     let mut changes = Vec::new();
-    for (kind, name) in library::NAMES.iter().enumerate() {
+    for (kind, name) in library::NAMES.iter().take(3).enumerate() {
         let path = game.join(name);
-        let (mut bytes, before) = catalog::read(&source.join(name)).unwrap();
+        let (bytes, before) = catalog::read(&source.join(name)).unwrap();
         println!("{name} {}", before.version);
         assert!(catalog::inspect((kind + 1) % 3, &bytes).is_err());
         fs::write(&path, &bytes).unwrap();
-        // Non-executable test fixture with distinct trailing data.
-        bytes.extend_from_slice(b"fixture");
-        let after = catalog::put(&data, kind, &bytes, "Test").unwrap();
+        let longer = [bytes.as_slice(), b"changed"].concat();
+        let e = catalog::store(&data, kind, &longer, "Test").unwrap_err();
+        assert!(e.to_string().contains("Signatur beschädigt"), "{e}");
+        // Test files without code, so the way back restores the genuine ones.
+        let after = catalog::put(&data, kind, &dll(name, [999, 0, 0, 0], b""), "Test").unwrap();
         changes.push(Change {
             path,
             before,
@@ -611,7 +896,10 @@ fn real_dll_transaction() {
     wrong.after = changes[0].after.clone();
     assert!(swap(&[wrong]).is_err());
     let dir = swap(&changes).unwrap();
-    assert_eq!(catalog::items(&data).len(), 6);
+    let genuine = catalog::items(&data)
+        .into_iter()
+        .filter(|i| i.refusal().is_none());
+    assert_eq!(genuine.filter(|i| !i.accepted).count(), 3);
     fs::write(&changes[1].path, b"update").unwrap();
     let mut snapshot = load(&data, &dir).unwrap();
     snapshot.state = SWITCHING.into();

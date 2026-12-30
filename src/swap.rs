@@ -1,7 +1,7 @@
 use crate::{
     catalog::{self, Item, hash},
     confirm,
-    library::{self, SteamUpdate, component, entries},
+    library::{self, Family, SteamUpdate, component, entries, family},
     storage,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -10,10 +10,14 @@ use std::{
     collections::BTreeMap,
     fs,
     io::Write,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
+
+mod damaged;
+pub mod rules;
+pub use damaged::{Damaged, damaged, damaged_for, release};
 
 /// Backups are being written, no game file has been touched yet.
 const PREPARING: &str = "Vorbereitung";
@@ -23,6 +27,7 @@ const APPLIED: &str = "Angewendet";
 const RESTORED: &str = "Wiederhergestellt";
 const CLOSED: &str = "Abgeschlossen";
 
+/// An empty checksum means that there is no file. Only native libraries are added or removed.
 #[derive(Clone, Debug)]
 pub struct Change {
     pub path: PathBuf,
@@ -32,6 +37,7 @@ pub struct Change {
 #[derive(Clone, Serialize, Deserialize)]
 struct Row {
     relative: PathBuf,
+    /// Checksums. Empty if there was or will be no file.
     old: String,
     new: String,
     /// No longer ours: replaced by a game update, missing, or given up by the user.
@@ -178,6 +184,36 @@ pub fn swapped(history: &History, game: &Path) -> Vec<PathBuf> {
 }
 fn digest(p: &Path) -> Result<String> {
     Ok(hash(&catalog::limited(fs::File::open(p)?)?))
+}
+fn native(p: &Path) -> bool {
+    component(p).is_some_and(|k| family(k) == Family::Native)
+}
+/// Another library of the same kind in the same folder, not counting our own ones.
+fn neighbour(history: &History, p: &Path) -> Option<PathBuf> {
+    entries(p.parent()?).find(|other| {
+        other != p
+            && component(other) == component(p)
+            && other.symlink_metadata().is_ok_and(|m| m.is_file())
+            && digest(other).is_ok_and(|sha| !original(history, other, &sha).is_empty())
+    })
+}
+/// The place for a library that does not exist yet, or no longer.
+fn validate_free(game: &Path, p: &Path) -> Result<()> {
+    let dir = p.parent().context("Ordner fehlt")?;
+    ensure!(
+        game.is_absolute()
+            && game.parent().is_some()
+            && dir.starts_with(game)
+            && dir.canonicalize()? == dir
+            && native(p),
+        "Unsicheres DLL-Ziel"
+    );
+    ensure!(
+        matches!(p.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "{} ist bereits vorhanden",
+        p.display()
+    );
+    Ok(())
 }
 fn validate(game: &Path, p: &Path) -> Result<()> {
     ensure!(
@@ -338,13 +374,35 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if path.exists() {
         tmp.as_file()
             .set_permissions(path.metadata()?.permissions())?
+    } else if native(path) {
+        // NVIDIA's instructions for replacing these libraries ask for an executable file.
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
+    if native(path) && !path.exists() {
+        tmp.persist_noclobber(path)?;
+    } else {
+        tmp.persist(path)?;
+    }
     fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
+/// Writes the new content, or removes the file if there is none.
+fn set(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
+    if let Some(b) = bytes {
+        return atomic(path, b);
+    }
+    #[cfg(test)]
+    hooks::write()?;
+    fs::remove_file(path)?;
+    fs::File::open(path.parent().context("Ordner fehlt")?)?.sync_all()?;
+    Ok(())
+}
 fn check(game: &Path, p: &Path, sha: &str) -> Result<()> {
+    if sha.is_empty() {
+        return validate_free(game, p);
+    }
     validate(game, p)?;
     ensure!(
         digest(p)? == sha,
@@ -382,7 +440,8 @@ fn target(game: &Path, row: &Row) -> Result<PathBuf> {
         row.relative
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
-            && component(&row.relative).is_some(),
+            && component(&row.relative).is_some()
+            && (native(&row.relative) || !row.old.is_empty() && !row.new.is_empty()),
         "Ungültiger Sicherungspfad"
     );
     Ok(game.join(&row.relative))
@@ -397,7 +456,13 @@ fn found(game: &Path, row: &Row) -> Result<Found> {
     let p = target(game, row)?;
     let meta = match p.symlink_metadata() {
         Err(e) if matches!(e.raw_os_error(), Some(2 | 20)) => {
-            return Ok(Found::Foreign("fehlt im Spielordner"));
+            return Ok(if row.old.is_empty() {
+                Found::Old
+            } else if row.new.is_empty() && p.parent().is_some_and(Path::is_dir) {
+                Found::New
+            } else {
+                Found::Foreign("fehlt im Spielordner")
+            });
         }
         m => m?,
     };
@@ -445,12 +510,25 @@ fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Ve
             }
             Found::New => {
                 let p = target(&s.game, row)?;
-                validate(&s.game, &p)?;
+                if row.old.is_empty() {
+                    validate(&s.game, &p)?;
+                    if neighbour(&history, &p).is_none() {
+                        kept.push(format!(
+                            "{} ist inzwischen die einzige Bibliothek dieser Art und bleibt",
+                            row.relative.display()
+                        ));
+                        foreign.push(n);
+                    } else {
+                        todo.push((p, None, row.clone()));
+                    }
+                    continue;
+                }
+                check(&s.game, &p, &row.new)?;
                 let kind = component(&p).unwrap();
                 let bytes = verified(&dir.join(format!("{n}.bak")), kind, &row.old)
                     .or_else(|_| content(data, &history, kind, &row.old))
                     .with_context(|| format!("Sicherung für {} unbrauchbar", p.display()))?;
-                todo.push((p, bytes, row.clone()));
+                todo.push((p, Some(bytes), row.clone()));
             }
         }
     }
@@ -459,7 +537,13 @@ fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Ve
         steam_idle(&s.game)?;
         let sizes = todo
             .iter()
-            .map(|(p, b, _)| Ok((p.metadata()?.len(), b.len() as u64)))
+            .map(|(p, b, row)| {
+                let now = match row.new.is_empty() {
+                    true => 0,
+                    false => p.metadata()?.len(),
+                };
+                Ok((now, b.as_ref().map_or(0, |b| b.len() as u64)))
+            })
             .collect::<Result<Vec<_>>>()?;
         ensure_space(&[(&s.game, replace_need(sizes.into_iter()))])?;
     }
@@ -469,7 +553,7 @@ fn restore_inner(data: &Path, dir: &Path, s: &mut Snapshot) -> Result<(usize, Ve
     for (p, bytes, row) in &todo {
         steam_idle(&s.game)?;
         check(&s.game, p, &row.new)?;
-        atomic(p, bytes)?;
+        set(p, bytes.as_deref())?;
         check(&s.game, p, &row.old)?;
     }
     for n in foreign {
@@ -577,6 +661,40 @@ pub fn undo(_guard: &Guard, data: &Path, dir: &Path) -> Result<()> {
     let mut s = load(data, dir)?;
     restore_inner(data, dir, &mut s).map(|_| ())
 }
+/// Why the files would not fit together after the changes.
+fn combination(
+    data: &Path,
+    history: &History,
+    inv: &library::Inventory,
+    changes: &[Change],
+) -> Result<Option<String>> {
+    let grouped = |p: &Path| component(p).is_some_and(|k| family(k) != Family::Dlss);
+    if !changes.iter().any(|c| grouped(&c.path)) {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    for path in inv.dlls.iter().filter(|p| grouped(p)) {
+        let (_, item) = catalog::read(path).with_context(|| path.display().to_string())?;
+        files.push((path.clone(), item));
+    }
+    let catalog = catalog::items(data);
+    let version = |kind: usize, sha: &str| {
+        let known = files.iter().map(|(_, i)| i).chain(&catalog);
+        known
+            .filter(|i| i.kind == kind && i.sha == sha)
+            .map(|i| i.version.clone())
+            .next()
+            .or_else(|| catalog::inspect(kind, &content(data, history, kind, sha).ok()?).ok())
+    };
+    let planned = rules::planned(
+        history,
+        files.iter().map(|(p, i)| (p.as_path(), i)),
+        changes,
+    );
+    Ok(rules::problem(&planned, &inv.extras, &version))
+}
+/// `None` if there is no file.
+type Content = Option<Vec<u8>>;
 /// Backs up and replaces the files. Returns the backup folder.
 pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Result<PathBuf> {
     idle(data, game)?;
@@ -601,43 +719,65 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         !history.iter().any(|(_, s)| s.concerns(game) && s.open()),
         "Ein früherer Wechsel wurde unterbrochen. Unter „Sicherungen“ wiederherstellen oder abschließen."
     );
+    if let Some(d) = damaged_for(data, game) {
+        bail!(d.block())
+    }
+    if let Some(why) = combination(data, &history, &inv, changes)? {
+        bail!(why)
+    }
     let mut rows = Vec::new();
-    let mut payloads = Vec::new();
+    let mut payloads: Vec<(Content, Content)> = Vec::new();
     let mut total_bytes = 0;
+    let size = |b: &Content| b.as_ref().map_or(0, |b| b.len() as u64);
     for change in changes {
         let p = &change.path;
-        validate(game, p)?;
+        let (now, after) = (&change.before.sha, &change.after.sha);
         ensure!(
-            inv.dlls.contains(p)
-                && component(p) == Some(change.after.kind)
-                && change.before.kind == change.after.kind,
+            component(p) == Some(change.after.kind) && change.before.kind == change.after.kind,
             "DLL-Typ oder Pfad stimmt nicht"
         );
         ensure!(
             !rows.iter().any(|r: &Row| game.join(&r.relative) == *p),
             "Doppeltes Ziel"
         );
-        let (old, before) = catalog::read(p)?;
-        ensure!(
-            before.sha == change.before.sha && before.sha != change.after.sha,
-            "Geänderte oder identische DLL. Neu prüfen."
-        );
-        let new = content(data, &history, change.after.kind, &change.after.sha)?;
-        total_bytes += old.len() + new.len();
+        ensure!(now != after, "Geänderte oder identische DLL. Neu prüfen.");
+        let old = if now.is_empty() {
+            validate_free(game, p)?;
+            None
+        } else {
+            validate(game, p)?;
+            ensure!(inv.dlls.contains(p), "DLL-Typ oder Pfad stimmt nicht");
+            let (old, before) = catalog::read(p)?;
+            ensure!(
+                before.sha == *now,
+                "Geänderte oder identische DLL. Neu prüfen."
+            );
+            Some(old)
+        };
+        let new = if after.is_empty() {
+            None
+        } else {
+            let new = content(data, &history, change.after.kind, after)?;
+            // The game's own file may always return.
+            if original(&history, p, now) != *after {
+                catalog::ensure_usable(data, change.after.kind, after, &new)?
+            }
+            Some(new)
+        };
+        total_bytes += size(&old) + size(&new);
         ensure!(
             total_bytes <= 1 << 30,
             "Mehr als 1 GiB. Den Wechsel auf mehrere Gruppen aufteilen."
         );
         rows.push(Row {
             relative: p.strip_prefix(game)?.into(),
-            old: before.sha,
-            new: change.after.sha.clone(),
+            old: now.clone(),
+            new: after.clone(),
             closed: false,
             settled: false,
         });
         payloads.push((old, new));
     }
-    let size = |b: &Vec<u8>| b.len() as u64;
     // Backup, possible catalog copy, and some room for journals.
     let copies = payloads.iter().map(|(old, _)| 2 * size(old)).sum::<u64>() + (1 << 20);
     let game_need = replace_need(payloads.iter().map(|(old, new)| (size(old), size(new))));
@@ -658,6 +798,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
     let prepared = (|| -> Result<()> {
         storage::save(&journal, &s)?;
         for (i, (old, _)) in payloads.iter().enumerate() {
+            let Some(old) = old else { continue };
             let backup = dir.join(format!("{i}.bak"));
             atomic(&backup, old)?;
             ensure!(
@@ -665,8 +806,8 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
                 "Sicherung konnte nicht verifiziert werden"
             );
             let before = &changes[i].before;
-            if !before.path(data).exists() {
-                catalog::put(data, before.kind, old, "Spielinstallation")?;
+            if !before.path(data).exists() && catalog::storable(before.kind, old) {
+                catalog::store(data, before.kind, old, "Spielinstallation")?;
             }
         }
         s.state = SWITCHING.into();
@@ -682,7 +823,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
             let path = game.join(&row.relative);
             steam_idle(game)?;
             check(game, &path, &row.old)?;
-            atomic(&path, new)?;
+            set(&path, new.as_deref())?;
             check(game, &path, &row.new)?;
         }
         s.state = APPLIED.into();

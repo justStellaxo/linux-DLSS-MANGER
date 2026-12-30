@@ -135,11 +135,58 @@ pub fn discover(manual: Vec<PathBuf>) -> Vec<Game> {
     out
 }
 
-pub const NAMES: [&str; 3] = ["nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll"];
+/// Files the manager knows. The position is stored in catalogs, so never reorder, only append.
+pub const NAMES: [&str; 17] = [
+    "nvngx_dlss.dll",
+    "nvngx_dlssd.dll",
+    "nvngx_dlssg.dll",
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss.dll",
+    "sl.dlss_d.dll",
+    "sl.dlss_g.dll",
+    "sl.reflex.dll",
+    "sl.pcl.dll",
+    "sl.nis.dll",
+    "sl.deepdvc.dll",
+    "sl.directsr.dll",
+    "sl.nvperf.dll",
+    "libnvidia-ngx-dlss.so",
+    "libnvidia-ngx-dlssd.so",
+    "libnvidia-ngx-dlssg.so",
+];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// Windows DLLs that are swapped one by one.
+    Dlss,
+    /// NVIDIA Streamline. All files of a folder have the same version.
+    Streamline,
+    /// Libraries of native Linux games. The version is part of the file name.
+    Native,
+}
+pub fn family(kind: usize) -> Family {
+    match kind {
+        0..3 => Family::Dlss,
+        3..14 => Family::Streamline,
+        _ => Family::Native,
+    }
+}
 pub fn component(path: &Path) -> Option<usize> {
-    NAMES
-        .iter()
-        .position(|n| path.file_name().is_some_and(|s| s.eq_ignore_ascii_case(n)))
+    let name = path.file_name()?;
+    NAMES.iter().enumerate().position(|(kind, known)| {
+        if family(kind) != Family::Native {
+            return name.eq_ignore_ascii_case(known);
+        }
+        // "libnvidia-ngx-dlss.so.310.9.16", with the case that Linux games expect.
+        let rest = name.to_str().and_then(|n| n.strip_prefix(known));
+        rest.is_some_and(|r| {
+            r.is_empty()
+                || r.strip_prefix('.').is_some_and(|v| {
+                    v.split('.')
+                        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -156,6 +203,27 @@ mod tests {
         assert!(i.incomplete);
         assert_eq!(i.protected.len(), 1);
         assert_eq!(component(&i.dlls[0]), Some(2));
+    }
+    #[test]
+    fn known_names() {
+        let kind = |n: &str| component(Path::new("/g").join(n).as_path());
+        for (i, name) in NAMES.iter().enumerate() {
+            assert_eq!(kind(name), Some(i));
+        }
+        assert_eq!(kind("SL.Common.dll"), Some(4));
+        assert_eq!(kind("libnvidia-ngx-dlss.so.310.9.16"), Some(14));
+        assert_eq!(kind("libnvidia-ngx-dlssg.so.2"), Some(16));
+        for other in [
+            "libnvidia-ngx-dlss.so.",
+            "libnvidia-ngx-dlss.so.1..2",
+            "libnvidia-ngx-dlss.so.1.bak",
+            "LIBNVIDIA-NGX-DLSS.SO",
+            "sl.imgui.dll",
+            "nvngx_dlssnr.dll",
+            "nvngx_dlss.dll.1",
+        ] {
+            assert_eq!(kind(other), None, "{other}");
+        }
     }
     #[test]
     fn chosen_subfolder_leads_to_the_game() {

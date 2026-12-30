@@ -1,6 +1,6 @@
 //! Read-only search of a game folder for DLSS files and signs of an anti-cheat.
 use super::{
-    anticheat, component, root,
+    Family, anticheat, component, family, root,
     steam::{self, SteamUpdate},
 };
 use std::{
@@ -20,7 +20,11 @@ pub struct Finding {
 }
 #[derive(Default, Debug)]
 pub struct Inventory {
+    /// Files the manager can swap.
     pub dlls: Vec<PathBuf>,
+    /// NVIDIA files that are only shown: `nvngx_dlssnr.dll` and unknown or linked `sl.*.dll`.
+    /// `catalog::describe` adds the texts.
+    pub extras: Vec<Finding>,
     /// One entry per anti-cheat system. Not empty means that nothing may be changed.
     pub protected: Vec<String>,
     pub mods: Vec<String>,
@@ -184,15 +188,20 @@ impl Walk<'_> {
         }
     }
     fn dlss(&mut self, path: PathBuf, name: String, regular: bool) {
-        if component(&path).is_some() {
-            if regular {
-                self.inv.dlls.push(path)
-            } else {
-                self.inv
-                    .gap(&path, "DLSS-Datei ist eine Verknüpfung oder Sonderdatei")
-            }
-        } else if name.starts_with("sl.")
-            || name.starts_with("libnvidia-ngx-")
+        let known = component(&path);
+        if known.is_some() && regular {
+            self.inv.dlls.push(path)
+        } else if known.is_some_and(|k| family(k) == Family::Dlss) {
+            self.inv
+                .gap(&path, "DLSS-Datei ist eine Verknüpfung oder Sonderdatei")
+        } else if name == "nvngx_dlssnr.dll" || name.starts_with("sl.") && name.ends_with(".dll") {
+            self.inv.mods.push(name);
+            self.inv.extras.push(Finding {
+                path,
+                text: String::new(),
+            })
+        } else if name.starts_with("libnvidia-ngx-")
+            || name.starts_with("sl.")
             || ["dxgi.dll", "version.dll", "winmm.dll"].contains(&name.as_str())
             || [
                 "optiscaler",
@@ -270,6 +279,7 @@ pub(super) fn scan(game: &Path, home: &Path, confirmed: bool, limit: usize) -> I
     inv.root_uncertain = !place.certain && !confirmed;
     inv.game_root = place.root;
     inv.dlls.sort();
+    inv.extras.sort_by(|a, b| a.path.cmp(&b.path));
     inv.mods.sort();
     inv.mods.dedup();
     inv.notes.dedup();
@@ -411,6 +421,34 @@ mod tests {
         symlink("fehlt", game.join(NAMES[0])).unwrap();
         let inv = h.scan("Games/T");
         assert!(inv.incomplete && inv.incomplete_by[0].path.ends_with(NAMES[0]));
+    }
+    #[test]
+    fn streamline_and_native_libraries() {
+        let h = Home::new();
+        let game = h.dir("Games/T");
+        for name in [
+            "sl.common.dll",
+            "sl.nrd.dll",
+            "NVNGX_DLSSNR.dll",
+            "dxgi.dll",
+        ] {
+            h.file(&format!("Games/T/{name}"));
+        }
+        h.file("Games/T/libnvidia-ngx-dlss.so.310.1.0");
+        symlink(
+            "libnvidia-ngx-dlss.so.310.1.0",
+            game.join("libnvidia-ngx-dlss.so"),
+        )
+        .unwrap();
+        symlink("sl.common.dll", game.join("sl.reflex.dll")).unwrap();
+        let inv = h.scan("Games/T");
+        assert!(!inv.incomplete, "{:?}", inv.incomplete_by);
+        let known = ["libnvidia-ngx-dlss.so.310.1.0", "sl.common.dll"];
+        assert_eq!(inv.dlls, known.map(|n| game.join(n)));
+        let extras: Vec<_> = inv.extras.iter().map(|f| f.path.clone()).collect();
+        let shown = ["NVNGX_DLSSNR.dll", "sl.nrd.dll", "sl.reflex.dll"];
+        assert_eq!(extras, shown.map(|n| game.join(n)));
+        assert_eq!(inv.mods.len(), 5, "{:?}", inv.mods);
     }
     #[test]
     fn wine_prefix_inside_the_game_is_no_gap() {

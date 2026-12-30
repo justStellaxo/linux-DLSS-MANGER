@@ -105,6 +105,13 @@ fn prepare(
         start.game = s.game.clone();
         bail!(INTERRUPTED)
     }
+    let unreadable = swap::damaged(data)
+        .into_iter()
+        .find(|d| !d.released && d.game.as_ref().is_some_and(|g| profile::id(g) == key));
+    if let Some(d) = unreadable {
+        start.game = d.game.clone().unwrap_or_default();
+        bail!(d.block())
+    }
     let file = data.join("profiles").join(format!("{key}.json"));
     if !file.exists() {
         start.notes.push(
@@ -127,6 +134,9 @@ fn prepare(
             .any(|(_, s)| s.open() && s.concerns(&book.root)),
         INTERRUPTED
     );
+    if let Some(d) = swap::damaged_for(data, &book.root) {
+        bail!(d.block())
+    }
     start.profile = book.selected.clone();
     let Some(mut p) = book.active else {
         if let Some(d) = book.active_damaged {
@@ -406,6 +416,22 @@ mod tests {
         t.both_refuse("Easy Anti-Cheat");
         confirm::accept(&t.data, &t.root, &library::inventory(&t.root)).unwrap();
         t.swap().unwrap();
+    }
+    #[test]
+    fn unreadable_journal_stops_its_game_until_it_was_seen() {
+        let t = setup("Spiele/Demo");
+        let dir = t.swap().unwrap();
+        t.activate(&t.root);
+        t.start(&t.root).unwrap();
+        let journal = dir.join("journal.json");
+        let text = fs::read_to_string(&journal).unwrap();
+        fs::write(&journal, &text[..text.len() - 20]).unwrap();
+        let e = t.start(&t.root).err().expect("Start erlaubt").to_string();
+        assert!(e.contains("nicht lesbar"), "{e}");
+        swap::release(&t.data, &dir).unwrap();
+        t.start(&t.root).unwrap();
+        fs::write(&journal, "").unwrap();
+        t.start(&t.root).unwrap();
     }
     #[test]
     fn starter_of_the_old_folder_follows_a_takeover() {

@@ -1,5 +1,7 @@
 use crate::{
-    library::{self, NAMES, component, entries},
+    elf,
+    library::{self, Family, Inventory, NAMES, component, entries, family},
+    signature::{self, Signature},
     storage,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -13,18 +15,84 @@ use std::{
     time::Duration,
 };
 const MAX: u64 = 160 << 20;
-pub const LABELS: [&str; 3] = ["Super Resolution", "Ray Reconstruction", "Frame Generation"];
+pub const LABELS: [&str; NAMES.len()] = [
+    "Super Resolution",
+    "Ray Reconstruction",
+    "Frame Generation",
+    "Streamline · Interposer",
+    "Streamline · Basis",
+    "Streamline · Super Resolution",
+    "Streamline · Ray Reconstruction",
+    "Streamline · Frame Generation",
+    "Streamline · Reflex",
+    "Streamline · Latenzmessung",
+    "Streamline · Image Scaling",
+    "Streamline · DeepDVC",
+    "Streamline · DirectSR",
+    "Streamline · NvPerf",
+    "Super Resolution für Linux-Spiele",
+    "Ray Reconstruction für Linux-Spiele",
+    "Frame Generation für Linux-Spiele",
+];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Item {
     pub kind: usize,
     pub version: String,
     pub sha: String,
     pub source: String,
+    /// `None` until checked, for example in catalogs of earlier versions.
+    #[serde(default)]
+    pub signature: Option<Signature>,
+    /// `signature::REVISION` at the time of the check.
+    #[serde(default)]
+    pub revision: u32,
+    /// The user wants to use the file although NVIDIA's signature was not confirmed.
+    #[serde(default)]
+    pub accepted: bool,
 }
 impl Item {
     pub fn path(&self, data: &Path) -> PathBuf {
         data.join("catalog").join(&self.sha).join(NAMES[self.kind])
+    }
+    /// Why no confirmation of the user can make this file usable.
+    pub fn unusable(&self) -> Option<&'static str> {
+        let signature = self.signature.as_ref()?;
+        match family(self.kind) {
+            _ if signature.broken() => {
+                Some("Die Signatur ist beschädigt. Die Datei wird nicht eingesetzt.")
+            }
+            Family::Streamline if !signature.nvidia() => Some(
+                "Streamline-Dateien werden nur eingesetzt, wenn NVIDIA sie signiert hat und sie unverändert sind.",
+            ),
+            Family::Native if *signature == Signature::Unsigned => Some(
+                "Dieser Bibliothek fehlt NVIDIAs Signaturabschnitt. Spiele laden sie deshalb nicht.",
+            ),
+            _ => None,
+        }
+    }
+    /// Origin not confirmed, and the user has not agreed yet.
+    pub fn waiting(&self) -> bool {
+        !self.accepted && self.signature.as_ref().is_some_and(|s| !s.nvidia())
+    }
+    /// Why the file must not be put into a game.
+    pub fn refusal(&self) -> Option<&'static str> {
+        self.unusable().or(self.waiting().then_some(
+            "Die Herkunft ist nicht bestätigt. Im Katalog „Trotzdem verwenden“ wählen, wenn du der Quelle vertraust.",
+        ))
+    }
+}
+pub fn signature(kind: usize, data: &[u8]) -> Signature {
+    if family(kind) != Family::Native {
+        return signature::check(data);
+    }
+    match elf::read(data) {
+        Ok(l) if l.signed => Signature::Unchecked(
+            "NVIDIA nutzt für Linux ein eigenes Verfahren und hat dafür keine Prüfung veröffentlicht"
+                .into(),
+        ),
+        Ok(_) => Signature::Unsigned,
+        Err(e) => Signature::Unchecked(e.to_string()),
     }
 }
 /// State of the running download. The window reads it while a worker thread downloads.
@@ -78,7 +146,23 @@ pub fn limited(input: impl Read) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 pub fn inspect(kind: usize, data: &[u8]) -> Result<String> {
-    ensure!(kind < 3, "Unbekannte Komponente");
+    ensure!(kind < NAMES.len(), "Unbekannte Komponente");
+    if family(kind) == Family::Native {
+        let name = elf::read(data)?.soname;
+        return match name.strip_prefix(NAMES[kind]).map(|v| v.strip_prefix('.')) {
+            Some(Some(v)) if component(Path::new(&name)) == Some(kind) => Ok(v.into()),
+            _ => bail!("Dateiname und interner Name der Bibliothek widersprechen sich"),
+        };
+    }
+    let (name, version) = describe_dll(data)?;
+    ensure!(
+        name.eq_ignore_ascii_case(NAMES[kind]),
+        "Dateiname und interner DLL-Typ widersprechen sich"
+    );
+    Ok(version)
+}
+/// Internal name and product version.
+fn describe_dll(data: &[u8]) -> Result<(String, String)> {
     let pe =
         pelite::PeFile::from_bytes(data).map_err(|_| anyhow::anyhow!("Ungültiges PE-Abbild"))?;
     ensure!(
@@ -90,12 +174,6 @@ pub fn inspect(kind: usize, data: &[u8]) -> Result<String> {
         .and_then(|e| e.dll_name())
         .ok()
         .context("DLL-Exportname fehlt")?;
-    ensure!(
-        name.to_str()?
-            .as_bytes()
-            .eq_ignore_ascii_case(NAMES[kind].as_bytes()),
-        "Dateiname und interner DLL-Typ widersprechen sich"
-    );
     let v = pe
         .resources()
         .ok()
@@ -103,7 +181,20 @@ pub fn inspect(kind: usize, data: &[u8]) -> Result<String> {
         .and_then(|i| i.fixed())
         .context("Produktversion fehlt")?
         .dwProductVersion;
-    Ok(format!("{}.{}.{}.{}", v.Major, v.Minor, v.Patch, v.Build))
+    let version = format!("{}.{}.{}.{}", v.Major, v.Minor, v.Patch, v.Build);
+    Ok((name.to_str()?.into(), version))
+}
+/// Adds version and signature to the files that are only shown.
+pub fn describe(inv: &mut Inventory) {
+    for f in &mut inv.extras {
+        let read = || -> Result<String> {
+            ensure!(!f.path.is_symlink(), "Verknüpfung auf eine andere Datei");
+            let data = limited(library::open_regular(&f.path)?)?;
+            let (_, version) = describe_dll(&data)?;
+            Ok(format!("{version} · {}", signature::check(&data).label()))
+        };
+        f.text = read().unwrap_or_else(|e| e.to_string())
+    }
 }
 pub fn read(p: &Path) -> Result<(Vec<u8>, Item)> {
     let kind = component(p).context("Falscher DLL-Dateiname")?;
@@ -114,18 +205,29 @@ pub fn read(p: &Path) -> Result<(Vec<u8>, Item)> {
         version: inspect(kind, &b)?,
         sha: hash(&b),
         source: "Lokal".into(),
+        ..Default::default()
     };
     Ok((b, item))
 }
-pub fn put(root: &Path, kind: usize, data: &[u8], source: &str) -> Result<Item> {
-    let item = Item {
+/// Adds a file to the catalog. A file with a broken signature is refused.
+pub fn store(root: &Path, kind: usize, data: &[u8], source: &str) -> Result<Item> {
+    let mut item = Item {
         kind,
         version: inspect(kind, data)?,
         sha: hash(data),
         source: source.into(),
+        signature: Some(signature(kind, data)),
+        revision: signature::REVISION,
+        accepted: false,
     };
+    if let Some(why) = item.unusable() {
+        let label = item.signature.map(|s| s.label()).unwrap_or_default();
+        bail!("{} nicht übernommen. {label}. {why}", NAMES[kind])
+    }
     let p = item.path(root);
     let dir = p.parent().unwrap();
+    let known = storage::load::<Item>(&dir.join("item.json"));
+    item.accepted = known.is_ok_and(|k| k.accepted);
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data)?;
@@ -133,6 +235,78 @@ pub fn put(root: &Path, kind: usize, data: &[u8], source: &str) -> Result<Item> 
     tmp.persist(&p)?;
     storage::save(&dir.join("item.json"), &item)?;
     Ok(item)
+}
+/// Test files are unsigned, so this also confirms them like a user would.
+#[cfg(test)]
+pub fn put(root: &Path, kind: usize, data: &[u8], source: &str) -> Result<Item> {
+    let item = store(root, kind, data, source)?;
+    accept(root, &item.sha)?;
+    stored(root, &item.sha).context("Eintrag fehlt")
+}
+/// Whether `store` would take this file.
+pub fn storable(kind: usize, data: &[u8]) -> bool {
+    let item = Item {
+        kind,
+        signature: Some(signature(kind, data)),
+        ..Default::default()
+    };
+    item.unusable().is_none()
+}
+/// The entry for this file in the catalog.
+pub fn stored(root: &Path, sha: &str) -> Option<Item> {
+    if sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let dir = root.join("catalog").join(sha);
+    let item: Item = storage::load(&dir.join("item.json")).ok()?;
+    (item.kind < NAMES.len() && item.sha == sha && item.path(root).is_file()).then_some(item)
+}
+/// Stores that the user wants to use this file although its origin is not confirmed.
+pub fn accept(root: &Path, sha: &str) -> Result<String> {
+    let mut item = stored(root, sha).context("Die Datei fehlt im Katalog")?;
+    if let Some(why) = item.unusable() {
+        bail!(why)
+    }
+    item.accepted = true;
+    let file = item.path(root).with_file_name("item.json");
+    storage::save(&file, &item)?;
+    Ok(format!(
+        "{} {} freigegeben",
+        LABELS[item.kind], item.version
+    ))
+}
+/// Entry whose signature was never checked, or by an older check.
+pub fn outdated(item: &Item) -> bool {
+    item.signature.is_none() || item.revision != signature::REVISION
+}
+/// Checks the signatures of entries from earlier versions of the manager.
+pub fn refresh(root: &Path) -> Result<String> {
+    let mut count = 0;
+    for mut item in items(root).into_iter().filter(outdated) {
+        let path = item.path(root);
+        let data = library::open_regular(&path).map(limited);
+        item.signature = Some(match data {
+            Ok(Ok(b)) if hash(&b) == item.sha => signature(item.kind, &b),
+            _ => Signature::Broken("die Datei im Katalog ist beschädigt oder nicht lesbar".into()),
+        });
+        item.revision = signature::REVISION;
+        storage::save(&path.with_file_name("item.json"), &item)?;
+        count += 1
+    }
+    Ok(format!("Signaturen von {count} Dateien im Katalog geprüft"))
+}
+/// Checks the content itself, because the stored result may be old or edited.
+pub fn ensure_usable(root: &Path, kind: usize, sha: &str, data: &[u8]) -> Result<()> {
+    let item = Item {
+        kind,
+        signature: Some(signature(kind, data)),
+        accepted: stored(root, sha).is_some_and(|i| i.accepted),
+        ..Default::default()
+    };
+    match item.refusal() {
+        Some(why) => bail!("{} {why}", LABELS[kind]),
+        None => Ok(()),
+    }
 }
 /// Sort key for "310.10.0.0" or "v310.10". Trailing zeros do not count.
 pub fn version_key(version: &str) -> Vec<u64> {
@@ -148,18 +322,57 @@ pub fn version_key(version: &str) -> Vec<u64> {
 }
 pub fn items(root: &Path) -> Vec<Item> {
     let mut all: Vec<Item> = entries(&root.join("catalog"))
-        .filter_map(|d| {
-            let item: Item = storage::load(&d.join("item.json")).ok()?;
-            (item.kind < 3
-                && item.sha.len() == 64
-                && item.sha.bytes().all(|c| c.is_ascii_hexdigit())
-                && item.path(root).parent() == Some(&d)
-                && item.path(root).is_file())
-            .then_some(item)
-        })
+        .filter_map(|d| stored(root, d.file_name()?.to_str()?))
         .collect();
     all.sort_by_cached_key(|i| (std::cmp::Reverse(version_key(&i.version)), i.kind));
     all
+}
+/// Developer versions and other processors, as they lie next to the right files in NVIDIA's archives.
+fn other_variant(path: &Path) -> bool {
+    path.parent().into_iter().flatten().any(|dir| {
+        let dir = dir.to_string_lossy().to_lowercase();
+        ["dev", "development"].contains(&dir.as_str())
+            || dir.contains("arm64")
+            || dir.contains("aarch64")
+    })
+}
+/// Known files in an archive. Each one occurs once.
+fn unpack(
+    archive: &mut zip::ZipArchive<impl Read + std::io::Seek>,
+    wanted: impl Fn(&Path) -> bool,
+) -> Result<Vec<(usize, Vec<u8>)>> {
+    ensure!(archive.len() <= 10_000, "Zu viele Archiveinträge");
+    let mut found: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut total = 0;
+    let names: Vec<_> = (0..archive.len())
+        .filter_map(|n| {
+            let name = archive.name_for_index(n)?.ok()?;
+            let path = PathBuf::from(&*name);
+            (!name.contains("..") && wanted(&path) && !other_variant(&path))
+                .then(|| Some((n, component(&path)?)))?
+        })
+        .collect();
+    for (n, k) in names {
+        ensure!(
+            !found.iter().any(|(i, _)| *i == k),
+            "Mehrere Varianten im Archiv. Eine Datei einzeln auswählen."
+        );
+        let b = limited(archive.by_index(n)?)?;
+        total += b.len();
+        ensure!(total <= 1 << 30, "Archiv enthält mehr als 1 GiB");
+        inspect(k, &b)?;
+        found.push((k, b))
+    }
+    ensure!(!found.is_empty(), "Keine bekannte NVIDIA-Datei enthalten");
+    Ok(found)
+}
+/// What the user still has to do.
+fn next_step(items: &[Item]) -> &'static str {
+    if items.iter().any(Item::waiting) {
+        ". Die Herkunft ist nicht bestätigt, bitte im Katalog ansehen"
+    } else {
+        ""
+    }
 }
 pub fn import(root: &Path, file: &Path) -> Result<String> {
     if file
@@ -167,30 +380,30 @@ pub fn import(root: &Path, file: &Path) -> Result<String> {
         .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
     {
         let mut archive = zip::ZipArchive::new(fs::File::open(file)?)?;
-        ensure!(archive.len() <= 10_000, "Zu viele Archiveinträge");
-        let mut found = Vec::new();
-        for n in 0..archive.len() {
-            let f = archive.by_index(n)?;
-            let Some(p) = f.enclosed_name() else { continue };
-            if let Some(k) = component(&p) {
-                ensure!(
-                    !found.iter().any(|(i, _)| *i == k),
-                    "Mehrere Varianten im Archiv. Eine DLL einzeln auswählen."
-                );
-                let b = limited(f)?;
-                inspect(k, &b)?;
-                found.push((k, b))
-            }
-        }
-        ensure!(!found.is_empty(), "Keine DLSS-DLL enthalten");
+        let found = unpack(&mut archive, |_| true)?;
         for (k, b) in &found {
-            put(root, *k, b, "Lokales ZIP")?;
+            // Nothing is stored if one file is refused.
+            let signature = signature(*k, b);
+            ensure!(!signature.broken(), "{} · {}", NAMES[*k], signature.label())
         }
-        Ok(format!("{} Komponenten importiert", found.len()))
+        let items = found
+            .iter()
+            .map(|(k, b)| store(root, *k, b, "Lokales ZIP"))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!(
+            "{} Komponenten importiert{}",
+            items.len(),
+            next_step(&items)
+        ))
     } else {
         let (data, item) = read(file)?;
-        put(root, item.kind, &data, "Lokale Datei")?;
-        Ok(format!("{} {} importiert", LABELS[item.kind], item.version))
+        let item = store(root, item.kind, &data, "Lokale Datei")?;
+        Ok(format!(
+            "{} {} importiert{}",
+            LABELS[item.kind],
+            item.version,
+            next_step(std::slice::from_ref(&item))
+        ))
     }
 }
 /// Limits for connecting and for silence. A slow but steady download may take as long as it needs.
@@ -202,6 +415,26 @@ const LIMITS: Limits = Limits {
     connect: Duration::from_secs(20),
     stall: Duration::from_secs(30),
 };
+fn agent(https: bool, limits: &Limits) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(https)
+        .timeout_resolve(Some(limits.connect))
+        .timeout_connect(Some(limits.connect))
+        .timeout_recv_response(Some(limits.stall))
+        .timeout_per_read(Some(limits.stall))
+        .timeout_per_write(Some(limits.stall))
+        .build()
+        .into()
+}
+fn refused(e: ureq::Error) -> anyhow::Error {
+    match e {
+        ureq::Error::StatusCode(404) => {
+            anyhow::anyhow!("NVIDIA bietet diese Datei in der gewählten Version nicht an")
+        }
+        e => anyhow::Error::from(e)
+            .context("Verbindung fehlgeschlagen. Internetverbindung prüfen und erneut versuchen"),
+    }
+}
 fn fetch(
     url: &str,
     max: u64,
@@ -210,22 +443,13 @@ fn fetch(
     progress: &Progress,
 ) -> Result<Vec<u8>> {
     let _running = progress.start();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(https)
-        .timeout_resolve(Some(limits.connect))
-        .timeout_connect(Some(limits.connect))
-        .timeout_recv_response(Some(limits.stall))
-        .timeout_per_read(Some(limits.stall))
-        .timeout_per_write(Some(limits.stall))
-        .build()
-        .into();
-    let mut response = agent
+    let mut response = agent(https, limits)
         .get(url)
         .header("User-Agent", "Linux-DLSS-Manager")
         // Compressed transfers would make the progress differ from the announced size.
         .header("Accept-Encoding", "identity")
         .call()
-        .context("Verbindung fehlgeschlagen. Internetverbindung prüfen und erneut versuchen")?;
+        .map_err(refused)?;
     let total = response.body().content_length().unwrap_or(0);
     ensure!(total <= max, "Datei ist größer als erlaubt");
     progress.total.store(total, Relaxed);
@@ -260,9 +484,12 @@ fn valid_tag(tag: &str) -> bool {
             .split('.')
             .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
-pub fn releases() -> Result<Vec<String>> {
+pub const DLSS: &str = "NVIDIA/DLSS";
+pub const STREAMLINE: &str = "NVIDIA-RTX/Streamline";
+/// Published versions of one of the two projects, newest first.
+pub fn releases(project: &str) -> Result<Vec<String>> {
     let data = fetch(
-        "https://api.github.com/repos/NVIDIA/DLSS/releases?per_page=100",
+        &format!("https://api.github.com/repos/{project}/releases?per_page=100"),
         5 << 20,
         true,
         &LIMITS,
@@ -282,18 +509,57 @@ pub fn releases() -> Result<Vec<String>> {
     tags.sort_by_cached_key(|t| std::cmp::Reverse(version_key(t)));
     Ok(tags)
 }
+/// Loads one file of NVIDIA/DLSS.
 pub fn download(root: &Path, tag: &str, k: usize) -> Result<String> {
-    if !valid_tag(tag) || k >= 3 {
-        bail!("Ungültige Version")
-    }
-    let url = format!(
-        "https://raw.githubusercontent.com/NVIDIA/DLSS/{tag}/lib/Windows_x86_64/rel/{}",
-        NAMES[k]
+    ensure!(
+        valid_tag(tag) && k < NAMES.len() && family(k) != Family::Streamline,
+        "Ungültige Version"
     );
+    let place = match family(k) {
+        Family::Native => format!("Linux_x86_64/rel/{}.{}", NAMES[k], &tag[1..]),
+        _ => format!("Windows_x86_64/rel/{}", NAMES[k]),
+    };
+    let url = format!("https://raw.githubusercontent.com/{DLSS}/{tag}/lib/{place}");
     let data = fetch(&url, MAX, true, &LIMITS, &DOWNLOAD)?;
-    let item = put(root, k, &data, &format!("NVIDIA/DLSS {tag}"))?;
-    Ok(format!("{} {} geladen", LABELS[k], item.version))
+    let item = store(root, k, &data, &format!("{DLSS} {tag}"))?;
+    Ok(format!(
+        "{} {} geladen{}",
+        LABELS[k],
+        item.version,
+        next_step(std::slice::from_ref(&item))
+    ))
 }
+/// Loads all Streamline files of a release from its archive, without the rest of the archive.
+pub fn download_streamline(root: &Path, tag: &str) -> Result<String> {
+    ensure!(valid_tag(tag), "Ungültige Version");
+    let _running = DOWNLOAD.start();
+    let url =
+        format!("https://github.com/{STREAMLINE}/releases/download/{tag}/streamline-sdk-{tag}.zip");
+    let remote = remote::Remote::open(&url, true, &LIMITS, &DOWNLOAD)?;
+    let mut archive = zip::ZipArchive::new(remote).context("Archiv nicht lesbar")?;
+    let found = unpack(&mut archive, |p| {
+        component(p).is_some_and(|k| family(k) == Family::Streamline) && p.starts_with("bin/x64")
+    })?;
+    let mut versions = std::collections::BTreeSet::new();
+    for (k, b) in &found {
+        let signature = signature(*k, b);
+        ensure!(signature.nvidia(), "{} · {}", NAMES[*k], signature.label());
+        versions.insert(inspect(*k, b)?);
+    }
+    ensure!(
+        versions.len() == 1,
+        "Die Dateien im Archiv haben verschiedene Versionen"
+    );
+    for (k, b) in &found {
+        store(root, *k, b, &format!("{STREAMLINE} {tag}"))?;
+    }
+    Ok(format!(
+        "Streamline {} geladen · {} Dateien",
+        versions.first().unwrap(),
+        found.len()
+    ))
+}
+mod remote;
 #[test]
 fn rejects_fake_payload_and_unsafe_tags() {
     assert!(valid_tag("v310.9.16"));
@@ -305,10 +571,109 @@ fn rejects_fake_payload_and_unsafe_tags() {
 #[ignore = "Network integration with NVIDIA/DLSS on GitHub"]
 fn live_catalog() {
     let dir = tempfile::tempdir().unwrap();
-    let tags = releases().unwrap();
+    let tags = releases(DLSS).unwrap();
     assert!(tags.iter().any(|t| t == "v310.9.16"));
     download(dir.path(), "v310.9.16", 2).unwrap();
-    assert_eq!(items(dir.path())[0].version, "310.9.16.0");
+    download(dir.path(), "v310.9.16", 16).unwrap();
+    let all = items(dir.path());
+    assert_eq!(all[0].version, "310.9.16.0");
+    assert!(all[0].refusal().is_none());
+    assert_eq!(
+        (all[1].version.as_str(), all[1].waiting()),
+        ("310.9.16", true)
+    );
+    let e = download(dir.path(), "v2.3.2", 14).unwrap_err().to_string();
+    assert!(e.contains("nicht an"), "{e}");
+}
+#[test]
+#[ignore = "Network integration with NVIDIA-RTX/Streamline on GitHub"]
+fn live_streamline() {
+    use crate::swap::{self, Change};
+    let tmp = tempfile::tempdir().unwrap();
+    let (data, game) = (tmp.path().join("data"), tmp.path().join("game"));
+    fs::create_dir_all(&game).unwrap();
+    let tags = releases(STREAMLINE).unwrap();
+    for tag in [&tags[0], tags.last().unwrap()] {
+        println!("{}", download_streamline(&data, tag).unwrap());
+    }
+    let all = items(&data);
+    assert_eq!(all.len(), 22);
+    assert!(all.iter().all(|i| i.refusal().is_none()));
+    // A game with the oldest set gets the newest one.
+    let changes: Vec<_> = (3..14)
+        .map(|kind| {
+            let mut same = all.iter().filter(|i| i.kind == kind);
+            let (new, old) = (same.next().unwrap(), same.next().unwrap());
+            let path = game.join(NAMES[kind]);
+            fs::copy(old.path(&data), &path).unwrap();
+            Change {
+                before: read(&path).unwrap().1,
+                after: new.clone(),
+                path,
+            }
+        })
+        .collect();
+    let guard = swap::lock(&data).unwrap();
+    assert!(swap::apply(&guard, &data, &game, &changes[1..]).is_err());
+    let dir = swap::apply(&guard, &data, &game, &changes).unwrap();
+    drop(guard);
+    let holds = |sha: fn(&Change) -> &String| {
+        let mut all = changes.iter();
+        all.all(|c| read(&c.path).unwrap().1.sha == *sha(c))
+    };
+    assert!(holds(|c| &c.after.sha));
+    swap::restore(&data, &dir).unwrap();
+    assert!(holds(|c| &c.before.sha));
+}
+
+#[test]
+fn imports_the_right_files_of_an_archive() {
+    use crate::{
+        signature::testca::{Style, sign},
+        testpe::dll,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let zip = |files: &[(&str, &[u8])]| {
+        let path = dir.path().join("sdk.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, data) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+        import(dir.path(), &path)
+    };
+    let good = sign(dll(NAMES[4], [2, 10, 0, 0], b""), &Style::default());
+    let unsigned = dll(NAMES[0], [310, 1, 0, 0], b"");
+    let text = zip(&[
+        ("bin/x64/sl.common.dll", &good),
+        ("bin/x64/development/sl.common.dll", b"x"),
+        ("lib/Windows_aarch64/rel/nvngx_dlss.dll", b"x"),
+        ("lib/Windows_x86_64/dev/nvngx_dlss.dll", b"x"),
+        ("lib/Windows_x86_64/rel/nvngx_dlss.dll", &unsigned),
+    ])
+    .unwrap();
+    assert!(
+        text.contains("2 Komponenten") && text.contains("nicht bestätigt"),
+        "{text}"
+    );
+    let all = items(dir.path());
+    assert_eq!(all.iter().map(|i| i.kind).collect::<Vec<_>>(), [0, 4]);
+    assert!(all[0].waiting() && all[1].refusal().is_none());
+    let two = [
+        ("a/nvngx_dlss.dll", &unsigned[..]),
+        ("b/nvngx_dlss.dll", &unsigned),
+    ];
+    assert!(zip(&two).is_err() && zip(&[("a.txt", b"x")]).is_err());
+    let mut bad = sign(dll(NAMES[1], [310, 2, 0, 0], b""), &Style::default());
+    bad[0x300] ^= 1;
+    let other = dll(NAMES[2], [310, 2, 0, 0], b"");
+    let e = zip(&[(NAMES[2], &other), (NAMES[1], &bad)])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("Signatur beschädigt"), "{e}");
+    assert_eq!(items(dir.path()).len(), 2);
 }
 
 #[test]

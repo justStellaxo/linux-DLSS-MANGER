@@ -16,7 +16,12 @@ pub fn inspect(inv: &Inventory) -> Installed {
     inv.dlls
         .iter()
         .map(|p| {
-            let item = catalog::read(p).map(|(_, i)| i).map_err(|e| e.to_string());
+            let item = catalog::read(p)
+                .map(|(data, mut i)| {
+                    i.signature = Some(catalog::signature(i.kind, &data));
+                    i
+                })
+                .map_err(|e| e.to_string());
             (p.clone(), item)
         })
         .collect()
@@ -81,6 +86,7 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
         o.blockers.push("Ein früherer DLL-Wechsel wurde unterbrochen. Zuerst unter „Sicherungen“ wiederherstellen oder abschließen.".into())
     }
     let mut back = true;
+    let known: Vec<_> = s.installed.iter().map(|(p, _)| p.as_path()).collect();
     for (path, item) in s.installed {
         let pin = p.dlls.get(path).filter(|sha| !sha.is_empty());
         let before = match item {
@@ -97,11 +103,35 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
         if *target == before.sha {
             continue;
         }
-        let known = s
+        if target.is_empty() {
+            // Added earlier next to the library of the game.
+            o.steps.push(format!(
+                "{} · hinzugefügte Version {} wird entfernt · {}",
+                LABELS[before.kind],
+                before.version,
+                short(path)
+            ));
+            o.changes.push(Change {
+                path: path.clone(),
+                before: before.clone(),
+                after: Item {
+                    kind: before.kind,
+                    ..Default::default()
+                },
+            });
+            continue;
+        }
+        let entry = s
             .catalog
             .iter()
             .find(|i| i.kind == before.kind && i.sha == *target);
-        let after = match known {
+        if *target != original
+            && let Some(why) = entry.and_then(Item::refusal)
+        {
+            o.blockers.push(format!("{} · {why}", short(path)));
+            continue;
+        }
+        let after = match entry {
             Some(i) => i.clone(),
             // Taken from the backup if the catalog no longer has it.
             None if *target == original => Item {
@@ -109,6 +139,7 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
                 version: String::new(),
                 sha: original.clone(),
                 source: "Sicherung".into(),
+                ..Default::default()
             },
             None => {
                 o.blockers.push(format!(
@@ -133,13 +164,42 @@ pub fn outlook(p: &Profile, s: &State, has: impl Fn(&str) -> bool) -> Outlook {
             after,
         });
     }
-    for (path, _) in p.pins() {
-        if !s.installed.iter().any(|(known, _)| known == path) {
+    for (path, sha) in p.pins() {
+        if known.contains(&path.as_path()) {
+            continue;
+        }
+        if let Some(change) = swap::rules::addition(path, sha, &known, s.catalog) {
+            if let Some(why) = change.after.refusal() {
+                o.blockers.push(format!("{} · {why}", short(path)));
+                continue;
+            }
+            back = false;
+            o.steps.push(format!(
+                "{} · Version {} kommt zur Bibliothek des Spiels hinzu · {}",
+                LABELS[change.after.kind],
+                change.after.version,
+                short(path)
+            ));
+            o.changes.push(change)
+        } else {
             o.blockers.push(format!(
                 "{} fehlt im Spiel. Die Auswahl im Katalog anpassen.",
                 short(path)
             ))
         }
+    }
+    let installed = s
+        .installed
+        .iter()
+        .filter_map(|(p, i)| Some((p.as_path(), i.as_ref().ok()?)));
+    let version = |kind: usize, sha: &str| {
+        let items = installed.clone().map(|(_, i)| i).chain(s.catalog);
+        let mut same = items.filter(|i| i.kind == kind && i.sha == sha);
+        same.next().map(|i| i.version.clone())
+    };
+    let planned = swap::rules::planned(s.history, installed.clone(), &o.changes);
+    if let Some(why) = swap::rules::problem(&planned, &s.inventory.extras, &version) {
+        o.blockers.push(why)
     }
     let inv = s.inventory;
     let texts =
@@ -364,6 +424,58 @@ mod tests {
         // The way back to the game's own files stays open.
         t.activate("Plain", &Profile::default()).unwrap();
         assert_eq!(t.version(), "3.7.0.0");
+    }
+    #[test]
+    fn native_libraries_follow_the_profile() {
+        let t = setup();
+        let name = |v| format!("libnvidia-ngx-dlss.so.{v}");
+        let file = |v| crate::elf::library(&name(v), true, b"");
+        fs::write(t.game.join(name("3.7.10")), file("3.7.10")).unwrap();
+        let item = catalog::store(&t.data, 14, &file("310.9.16"), "Test").unwrap();
+        let new = t.game.join(name("310.9.16"));
+        let mut p = Profile::default();
+        p.dlls.insert(new.clone(), item.sha.clone());
+        let e = t.activate("Neu", &p).unwrap_err().to_string();
+        assert!(e.contains("Trotzdem verwenden"), "{e}");
+        catalog::accept(&t.data, &item.sha).unwrap();
+        t.activate("Neu", &p).unwrap();
+        assert_eq!(fs::read(&new).unwrap(), file("310.9.16"));
+        assert!(mismatch(&t.data, &t.game).is_none());
+        assert!(t.activate("Neu", &p).unwrap().contains("passen bereits"));
+        t.activate("Plain", &Profile::default()).unwrap();
+        assert!(!new.exists() && t.game.join(name("3.7.10")).exists());
+        // Without the game's own library there is nothing to add to.
+        fs::remove_file(t.game.join(name("3.7.10"))).unwrap();
+        assert!(t.activate("Neu", &p).is_err());
+        assert!(!new.exists());
+    }
+    #[test]
+    fn streamline_needs_all_files_in_the_profile() {
+        use crate::signature::testca::{Style, sign};
+        let t = setup();
+        let mut p = Profile::default();
+        for name in ["sl.common.dll", "sl.interposer.dll"] {
+            let file = |minor| sign(dll(name, [2, minor, 0, 0], b""), &Style::default());
+            let path = t.game.join(name);
+            fs::write(&path, file(7)).unwrap();
+            let kind = crate::library::component(&path).unwrap();
+            let item = catalog::store(&t.data, kind, &file(10), "Test").unwrap();
+            p.dlls.insert(path, item.sha);
+        }
+        let mut half = p.clone();
+        half.dlls.pop_first();
+        let e = t.activate("Halb", &half).unwrap_err().to_string();
+        assert!(e.contains("verschiedener Versionen"), "{e}");
+        t.activate("Ganz", &p).unwrap();
+        let version = || {
+            catalog::read(&t.game.join("sl.common.dll"))
+                .unwrap()
+                .1
+                .version
+        };
+        assert_eq!(version(), "2.10.0.0");
+        t.activate("Plain", &Profile::default()).unwrap();
+        assert_eq!(version(), "2.7.0.0");
     }
     #[test]
     fn missing_programs_are_named() {

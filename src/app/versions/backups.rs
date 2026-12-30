@@ -185,7 +185,7 @@ impl Manager {
             )
         } else if ask.as_ref() == Some(&accept) && gone {
             (
-                "Ist das Spiel wirklich gelöscht? Nur dann abschließen. Die Sicherung gilt danach als nicht mehr benötigt und lässt sich entfernen.\nWurde es verschoben, hier abbrechen und es unter „Spiele“ am neuen Ort öffnen, notfalls über „+  Ordner“. Fehlt nur ein Laufwerk, zuerst das Laufwerk einhängen.",
+                "Ist das Spiel wirklich gelöscht? Nur dann abschließen. Die Sicherung gilt danach als nicht mehr benötigt und lässt sich entfernen.\nWurde es verschoben, hier abbrechen und es unter „Spiele“ am neuen Ort öffnen, notfalls über „+  Spielordner“. Fehlt nur ein Laufwerk, zuerst das Laufwerk einhängen.",
                 "Spiel ist gelöscht, abschließen",
             )
         } else if ask.as_ref() == Some(&accept) {

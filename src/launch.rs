@@ -282,7 +282,7 @@ fn prepare(
             start.notes = vec![format!(
                 "Das aktive Profil ist ungültig. Das Spiel startet ohne Profil. ({e})"
             )];
-            return Ok(());
+            return unprofiled(data, &history, &book.root, start);
         }
     };
     let files = Files::of(data, &history, &book.root)?;

@@ -844,6 +844,70 @@ mod window {
         }
     }
     #[test]
+    fn moved_and_updated_games_are_asked_about() {
+        const NAME: &str = library::NAMES[0];
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (data, common) = (base.join("data"), base.join("A/steamapps/common"));
+        let old = common.join("Demo");
+        fs::create_dir_all(&old).unwrap();
+        let own = dll(NAME, [3, 7, 0, 0], b"");
+        fs::write(old.join(NAME), &own).unwrap();
+        let build = |steamapps: &str, build: u32| {
+            let text =
+                format!(r#""AppState" {{ "appid" "42" "installdir" "Demo" "buildid" "{build}" }}"#);
+            fs::write(base.join(steamapps).join("appmanifest_42.acf"), text).unwrap()
+        };
+        build("A/steamapps", 1);
+        let item = catalog::put(&data, 0, &dll(NAME, [310, 1, 0, 0], b""), "Test").unwrap();
+        let mut p = Profile::default();
+        p.dlls.insert(old.join(NAME), item.sha);
+        let runner = crate::library::Runner::default();
+        crate::activation::activate(&data, &old, "Alt", &p, None, &runner, None).unwrap();
+        fs::create_dir_all(base.join("B/steamapps")).unwrap();
+        fs::rename(&common, base.join("B/steamapps/common")).unwrap();
+        build("B/steamapps", 1);
+        let new = base.join("B/steamapps/common/Demo");
+
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(data);
+        app.system = Some(System::default());
+        let shown = |app: &mut Manager, text: &str| {
+            let list = frame(app, &ctx, vec![]);
+            list.iter().any(|(t, _)| t.contains(text))
+        };
+        select(&mut app, &ctx, &new);
+        app.page = 3;
+        assert!(shown(&mut app, "die kein Original ist") && !shown(&mut app, "passen bereits"));
+        click(&mut app, &ctx, "Spiel ansehen");
+        assert_eq!(app.page, 1);
+        assert!(shown(&mut app, "Wurde dieses Spiel verschoben?"));
+        click(&mut app, &ctx, "Ja, Wechsel und Profile");
+        settle(&mut app, &ctx);
+        assert!(
+            app.message.contains("Wechsel übertragen"),
+            "{}",
+            app.message
+        );
+        assert!(!shown(&mut app, "Wurde dieses Spiel verschoben?"));
+        app.page = 3;
+        assert!(shown(&mut app, "Aktiv im Spiel: Alt"));
+
+        // Steam has updated the game and our version is still there.
+        build("B/steamapps", 2);
+        select(&mut app, &ctx, &new);
+        app.page = 3;
+        click(&mut app, &ctx, "Löschen …");
+        assert!(shown(&mut app, "seit dem DLL-Wechsel aktualisiert"));
+        click(&mut app, &ctx, "Endgültig löschen");
+        assert!(!app.versions.occupied());
+        click(&mut app, &ctx, "Trotzdem die gesicherte Datei");
+        click(&mut app, &ctx, "Endgültig löschen");
+        settle(&mut app, &ctx);
+        assert!(app.message.contains("gelöscht"), "{}", app.message);
+        assert_eq!(fs::read(new.join(NAME)).unwrap(), own);
+    }
+    #[test]
     fn no_page_stretches_its_text() {
         fn check(shape: &egui::Shape) {
             match shape {

@@ -9,7 +9,7 @@ Der Test dauert etwa eine halbe Stunde. Du tauschst die DLSS-Datei eines Spiels,
 - ein **Offline-Spiel mit DLSS und ohne Anti-Cheat**, das über Proton läuft. In Steam unter *Eigenschaften → Kompatibilität* Proton 10 oder neuer wählen, erst damit gibt es die Anzeige aus Schritt 5.
 - die beiden Paketdateien mit den Endungen `.tar.gz` und `.tar.gz.sha256` in einem gemeinsamen Ordner
 
-Nimm kein Spiel, das du online spielst. Vor jedem Wechsel das Spiel beenden.
+Nimm kein Spiel, das du online spielst. Vor jedem Wechsel das Spiel beenden. Das Spiel während des Tests nicht verschieben und offene Updates in Steam vorher abschließen.
 
 ## Schritt für Schritt
 
@@ -46,7 +46,7 @@ In DLSS Manager unter **Spiele** das Spiel anklicken. Unter **DLL-Katalog** auf 
 Auf der Seite **Profile** einen Namen eintragen, zum Beispiel „Test“. Weiter unten **DLSS-Anzeige** ankreuzen. Dann im Feld **Aktivieren** den Haken setzen und auf **Aktivieren** klicken. Danach **Profilstarter kopieren** und in Steam beim Spiel unter *Eigenschaften → Allgemein → Startoptionen* einfügen. Stand dort schon etwas, vorher notieren.
 
 - **Du siehst:** oben „Aktiv im Spiel: Test“ und „Dieses Profil ist aktiv und die DLLs passen.“
-- **Sonst:** Rote Sätze im Feld **Aktivieren** nennen den Grund. Oft läuft das Spiel noch.
+- **Sonst:** Rote Sätze im Feld **Aktivieren** nennen den Grund. Oft läuft das Spiel noch. Steht dort etwas zu Steam oder zu verschobenen Dateien, auf **Spiel ansehen** klicken und dem Hinweis folgen.
 
 **5. Version im Spiel ablesen**
 
@@ -67,11 +67,11 @@ Das Spiel beenden. Unter **Spiele** das Spiel anklicken und nach unten zu **Letz
 Unter **DLL-Katalog** bei derselben Datei **Original des Spiels** wählen, **Weiter zum Profil**, Haken setzen, **Aktivieren**. Dann das Spiel noch einmal starten.
 
 - **Du siehst:** Im Katalog steht wieder „(Original)“ mit der Version aus Schritt 3. Die Einblendung im Spiel zeigt dieselbe.
-- **Sonst:** Unter **Sicherungen** beim Spiel **Wiederherstellen …** wählen. Hilft das nicht, in Steam unter *Eigenschaften → Installierte Dateien* die Spieldateien überprüfen lassen.
+- **Sonst:** Fragt die App nach einem Update von Steam, zuerst die Spieldateien wie unten beschrieben überprüfen lassen und **Neu prüfen** wählen. Geht es aus einem anderen Grund nicht, unter **Sicherungen** beim Spiel **Wiederherstellen …** wählen. Hilft das nicht, in Steam unter *Eigenschaften → Installierte Dateien* die Spieldateien überprüfen lassen.
 
 **8. Aufräumen**
 
-Unter **Profile** den Haken bei **DLSS-Anzeige** entfernen, **Aktivieren** und das Spiel einmal starten, damit die Einblendung verschwindet. Dann den Profilstarter in Steam aus den Startoptionen löschen, sonst startet das Spiel nach dem Entfernen nicht mehr. DLSS Manager schließen und im Terminal ausführen:
+Zuerst Schritt 7 abschließen, sonst bleibt die getauschte DLL im Spiel. Unter **Profile** den Haken bei **DLSS-Anzeige** entfernen, **Aktivieren** und das Spiel einmal starten, damit die Einblendung verschwindet. Dann den Profilstarter in Steam aus den Startoptionen löschen, sonst startet das Spiel nach dem Entfernen nicht mehr. DLSS Manager schließen und im Terminal ausführen:
 
 ```sh
 ~/.local/bin/dlss-manager-uninstall

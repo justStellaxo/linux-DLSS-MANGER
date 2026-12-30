@@ -128,11 +128,24 @@ Die Bestätigung gilt für Dateiwechsel und Spielstart. Sie verfällt, wenn der 
 
 Frühere Versionen haben bei manchen Launchern den Programmordner, zum Beispiel `bin/x64`, für das Spiel gehalten. Findet die App dort gespeicherte Profile, bietet sie unter **Spiele** die Übernahme an. Profile, aktives Profil und Messungen werden kopiert, die alten Dateien bleiben erhalten. Gleichnamige Profile bekommen den Unterordner als Zusatz. Sicherungen gelten ohne weiteres Zutun auch für den neuen Ordner. Ein Profilstarter mit der alten Kennung verwendet nach der Übernahme das neue aktive Profil.
 
+### Ein Spiel verschieben
+
+Am einfachsten vor dem Verschieben die Originale zurückholen: ein Profil ohne DLL-Auswahl aktivieren, dann verschieben und am neuen Ort das gewünschte Profil wieder aktivieren.
+
+Liegen die getauschten Dateien schon am neuen Ort, erkennt die App sie an Platz und Prüfsumme wieder, bei Steam-Spielen zusätzlich an der Nummer des Spiels. Sie fragt dann unter **Spiele**, ob das Spiel verschoben wurde. Bis zur Antwort bleiben Aktivieren und Löschen gesperrt, weil die getauschte Datei sonst als Original gelten würde.
+
+- **Ja, Wechsel und Profile übertragen** ordnet Sicherungen, Profile und Messungen dem neuen Ordner zu. Dateien im Spiel ändern sich dabei nicht. Danach lassen sich die Originale wie gewohnt zurückholen. Ein Profilstarter mit dem alten Ordner funktioniert weiter. Bricht die Übertragung ab, fragt die App erneut.
+- **Nein, anderes Spiel** ist richtig, wenn ein anderes Spiel zufällig dieselbe DLSS-Version mitbringt. Die Datei gilt dann als dessen Original.
+
+Passen zwei Ordner, etwa das Spiel und eine Kopie davon, überträgt die App erst, wenn du beim anderen Ordner **Nein, anderes Spiel** gewählt hast. Findet die App das Spiel nicht von selbst, seinen neuen Ordner über **+  Spielordner** hinzufügen. Eine Kopie erkennt sie nicht, solange das Spiel auch noch am alten Ort liegt.
+
 ## Profile aktivieren
 
 Beim Aktivieren schreibt der Manager zuerst ein Protokoll und Sicherungen, tauscht dann jede Datei einzeln und prüft jeden Schritt. Bisher unbekannte Originale kommen in den lokalen Katalog, außer ihre Signatur ist beschädigt. Die Sicherung enthält sie in jedem Fall. Erst wenn alle Dateien passen, gilt das Profil als aktiv. Scheitert ein Schritt, nimmt die App den Wechsel zurück und das bisherige Profil bleibt aktiv.
 
-Dateien ohne festgelegte Version gehen auf das Original des Spiels zurück. Ein Profil ohne DLL-Auswahl stellt also alle vom Manager getauschten Dateien wieder her. Nach einem Spielupdate gilt die neue Datei als Original. Von Hand oder durch andere Programme getauschte Dateien kennt der Manager nicht und behandelt sie ebenfalls als Original. Eine Grenze bleibt: Bringt ein Spielupdate genau die Version mit, die gerade eingetauscht ist, sehen beide Fälle auf der Festplatte gleich aus. Der Manager hält dann die ältere Datei weiter für das Original. Im Zweifel die Spieldateien im Launcher prüfen lassen.
+Dateien ohne festgelegte Version gehen auf das Original des Spiels zurück. Ein Profil ohne DLL-Auswahl stellt also alle vom Manager getauschten Dateien wieder her. Nach einem Spielupdate gilt die neue Datei als Original. Von Hand oder durch andere Programme getauschte Dateien kennt der Manager nicht und behandelt sie ebenfalls als Original. Lässt sich eine getauschte Datei nicht lesen, hält die App an und nennt sie.
+
+Hat Steam das Spiel seit dem Wechsel aktualisiert und liegt die eingetauschte Version noch im Spiel, fragt die App vor dem Zurückholen nach. Das Update könnte genau diese Version mitgebracht haben, dann wäre das gesicherte Original zu alt. Am sichersten zuerst in Steam unter *Eigenschaften → Installierte Dateien* die Spieldateien überprüfen lassen. Fragt die App danach immer noch, gehört die Datei zum Spiel. Dann unter **Sicherungen** beim passenden Wechsel **Datei im Spiel behalten** wählen. Bei Spielen außerhalb von Steam und bei Wechseln aus Versionen bis 1.0.0-alpha.2 kennt die App den Stand des Spiels nicht und fragt nicht.
 
 Die Aktivierung ist gesperrt bei laufendem Spiel, falls Dateien zu tauschen sind, bei einem unterbrochenen früheren Wechsel, bei fehlenden Versionen im Katalog, bei zu wenig freiem Speicher, bei Schutzmerkmalen und solange Steam für das Spiel ein Update vorgemerkt hat oder ausführt. Die Rückkehr zu den Originalen bleibt auch bei Schutzmerkmalen möglich. Fehlende Programme wie MangoHud oder Gamescope nennt die App als Hinweis, das Spiel startet dann ohne sie.
 
@@ -163,16 +176,20 @@ Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-sen
 | Alles passt | Start mit Profil |
 | Gamescope, GameMode oder MangoHud fehlt | Start ohne dieses Programm, übriges Profil gilt |
 | Eine Option wirkt mit der verwendeten Proton-Version nicht | Start ohne diese Option, übriges Profil gilt, die Meldung nennt den Grund |
-| Kein Profil aktiv oder keine Profildatei vorhanden | Start ohne Profil |
+| Kein Profil aktiv oder keine Profildatei, keine getauschten Dateien im Spiel | Start ohne Profil |
+| Kein Profil aktiv oder keine Profildatei, aber getauschte Dateien im Spiel | Start ohne Profil mit Hinweis auf diese Dateien. Bei Anti-Cheat oder nicht vollständig prüfbarem Spielordner angehalten |
 | Aktives Profil nicht lesbar oder ungültig, keine festgelegten DLLs oder Mods erkennbar | Start ohne Profil |
 | Aktives Profil nicht lesbar oder ungültig, mit festgelegten DLLs oder Proxy-Mod | angehalten |
 | Profildatei beschädigt oder aus einer neueren Version | angehalten, festgelegte Dateien sind nicht prüfbar |
-| Spielordner verschoben oder nicht vollständig prüfbar, Profil ohne festgelegte DLLs und ohne Proxy-Mod | Start ohne Profil |
-| Spielordner verschoben oder nicht vollständig prüfbar, Profil mit festgelegten DLLs oder Proxy-Mod | angehalten |
+| Spielordner nicht vollständig prüfbar, Profil ohne festgelegte DLLs und ohne Proxy-Mod, keine getauschten Dateien | Start ohne Profil |
+| Spielordner nicht vollständig prüfbar, mit festgelegten DLLs, Proxy-Mod oder getauschten Dateien | angehalten |
+| Spielordner verschoben, Profil ohne festgelegte DLLs und ohne Proxy-Mod, am alten Ort war nichts getauscht oder am neuen liegen eigene Dateien | Start ohne Profil |
+| Spielordner verschoben, mit festgelegten DLLs, Proxy-Mod oder getauschten Dateien, oder neuer Ort unbekannt | angehalten, [Frage zum Verschieben](#ein-spiel-verschieben) beantworten |
+| Getauschte Datei nicht lesbar | angehalten |
 | Anti-Cheat gefunden, Profil ohne Mods und keine getauschten Dateien | Start ohne Profil |
 | Anti-Cheat gefunden, Profil mit Mods oder getauschte Dateien im Spiel | angehalten |
 | Festgelegte DLL fehlt oder hat eine andere Version, etwa nach einem Spielupdate | angehalten, Profil neu aktivieren |
-| Steam ändert gerade die Dateien des Spiels | angehalten |
+| Steam ändert gerade die Dateien des Spiels, mit aktivem Profil oder getauschten Dateien | angehalten |
 | Steam hat ein Update nur vorgemerkt | Start mit Profil, festgelegte DLLs werden wie immer geprüft |
 | DLL-Wechsel läuft gerade | wartet bis zu drei Sekunden, dann angehalten |
 | Früherer DLL-Wechsel unterbrochen | angehalten, unter **Sicherungen** abschließen |
@@ -286,7 +303,7 @@ Je Spiel bleiben höchstens fünf Läufe erhalten. Belegen die älteren zusammen
 - TrueHDR ist für SDR-Inhalte bestimmt. HDR-Ausgabe im Desktop oder in Gamescope aktivieren. VFG plus HDR verwendet eine definierte Reihenfolge. Die externen Prüfungen `nvhdr doctor` und `nvvfg doctor` starten unter **System** mit **TrueHDR testen** und **VFG testen**. Ist ein Programm nicht installiert, ist der Knopf grau und der Grund steht darunter. Die App sucht die Programme im Suchpfad und in ihren üblichen Ordnern `~/.local/share/nv-hdr-vk` und `~/.local/share/nv-vfg-vk`. Beide rechnen ein Testbild auf der Karte, das kann über eine Minute dauern. Die Ausgabe erscheint auch dann, wenn die Prüfung Probleme findet.
 - Keine Mods oder DLL-Wechsel bei geschützten Spielen. Die Suche nach Anti-Cheat-Dateien und die Prüfung laufender Prozesse sind unvollständig, insbesondere bei getrennten Prefixes und Sandboxes. Fehlende Treffer sind keine Freigabe.
 - Ein Spiel gilt als geschützt, wenn bekannte Dateien oder Ordner eines Anti-Cheats gefunden werden oder das Steam-Spiel in der eingebauten Liste von [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet) mit einem Anti-Cheat steht. Die Liste ist eine Momentaufnahme und unvollständig. VAC und FairFight prüfen anders und führen nur zu einem Hinweis. Auch dort keine veränderten Dateien online verwenden.
-- Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften `nvngx`-DLLs und ab 500.000 Einträgen. Dann bleiben Dateiwechsel gesperrt. Unter **Spiele** steht „Unvollständige Prüfung“ mit der betroffenen Stelle und einer Lösung. Danach **Neu prüfen** wählen.
+- Als unvollständig gilt die Suche bei nicht lesbaren Ordnern, bei Verknüpfungen auf Ordner außerhalb des Spiels, bei verknüpften `nvngx`-DLLs, ab 500.000 Einträgen und wenn ein Spiel in einer Steam-Bibliothek liegt, Steam es dort aber nicht führt. Dann bleiben Dateiwechsel gesperrt. Unter **Spiele** steht „Unvollständige Prüfung“ mit der betroffenen Stelle und einer Lösung. Danach **Neu prüfen** wählen.
 - Unlocks gehören zur Grafikkarte und nicht zum Spielprofil. Sie stehen auf der eigenen Seite [Unlocks](#unlocks). Die App erkennt sie und schreibt auf Wunsch ein Skript zum Einrichten oder Zurücknehmen. Ausführen musst du es selbst im Terminal.
 
 ## Unlocks
@@ -373,12 +390,12 @@ Ist die Liste der von Hand hinzugefügten Ordner oder die Merkliste offener Unlo
 
 Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerliste, Profile, Messdaten, Sicherungen, der letzte Startbericht und die Protokolle der letzten Läufe je Spiel. Diese Daten gehören zum Benutzer. Sicherungen können proprietäre Originaldateien enthalten. Nicht weitergeben oder ins Repository einchecken.
 
-Für die Rückkehr zum Original genügt es meist, ein Profil ohne DLL-Auswahl zu aktivieren. Einzelne Wechsel lassen sich unter **Sicherungen** zurücknehmen. Bei mehreren Wechseln derselben Datei zuerst die jüngste Sicherung wiederherstellen. Die App nennt sie, falls eine ältere gewählt wurde.
+Für die Rückkehr zum Original genügt es meist, ein Profil ohne DLL-Auswahl zu aktivieren. Einzelne Wechsel lassen sich unter **Sicherungen** zurücknehmen. Bei mehreren Wechseln derselben Datei zuerst die jüngste Sicherung wiederherstellen. Die App nennt sie, falls eine ältere gewählt wurde. Welche die jüngere ist, hängt nicht von der Uhrzeit des Computers ab.
 
 Nach einem Abbruch **Sicherungen** öffnen. Ein unterbrochener Vorgang ist gelb markiert und hält den Spielstart an. Zwei Wege führen heraus:
 
-- **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien. Während Steam die Dateien des Spiels ändert, wartet die Wiederherstellung. Ein nur vorgemerktes Update stört sie nicht.
-- **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel deinstalliert wurde. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
+- **Wiederherstellen** entscheidet pro Datei. Dateien mit der gewechselten Version gehen auf den vorherigen Stand zurück. Dateien, die ein Spielupdate oder ein anderes Programm inzwischen geändert hat, bleiben unverändert und werden genannt. Dasselbe gilt für fehlende Dateien. Nach einem Spielupdate fragt die App vorher nach, siehe [Profile aktivieren](#profile-aktivieren). Während Steam die Dateien des Spiels ändert, wartet die Wiederherstellung. Ein nur vorgemerktes Update stört sie nicht.
+- **Aktuellen Stand übernehmen** ändert keine Spieldatei und schließt den Vorgang ab. Das hilft auch, wenn das Spiel gelöscht wurde. Danach lässt sich seine Sicherung entfernen, deshalb fragt die App nach. Wurde es nur [verschoben](#ein-spiel-verschieben), stattdessen das Spiel am neuen Ort öffnen. Ist nur ein Laufwerk nicht eingehängt, zuerst das Laufwerk einhängen. Die gesicherten Dateien bleiben im Datenordner.
 
 Ist das Protokoll einer Sicherung nicht lesbar, steht sie ganz oben mit Ordner und Grund. Die App kann dann nicht wissen, ob ein Wechsel offen ist. Nennt der lesbare Rest noch das Spiel, sind dessen Start über den Profilstarter und weitere Wechsel gesperrt. Zuerst die Spieldateien im Launcher prüfen lassen, dann **Spiel freigeben** wählen. Die App merkt sich die Freigabe in einer zusätzlichen Datei. Protokoll und Sicherungskopien bleiben unverändert. Ist das Spiel nicht mehr zu erkennen, hält die App vorsorglich alle fertigen Sicherungen und den ganzen Katalog fest, bis du **Gesehen, Aufräumen erlauben** wählst.
 
@@ -393,6 +410,7 @@ Bei jeder anderen Sicherung steht, warum sie bleibt:
 - Der Wechsel gilt noch oder ist unterbrochen. Nach **Wiederherstellen** lässt sie sich entfernen. Das gilt auch, wenn ein Spielupdate die Datei inzwischen ersetzt hat. **Wiederherstellen** lässt die neue Datei dann unverändert.
 - Der Spielordner fehlt oder ist leer. Zuerst das Laufwerk einhängen und die Seite neu öffnen. Ein deinstalliertes Spiel erkennt die App daran, dass daneben noch andere Ordner liegen. Bei Steam genügt der Ordner `steamapps/common`.
 - Im Spiel liegt noch die eingewechselte Version, obwohl der Vorgang abgeschlossen ist, oder ein späterer Wechsel baut auf ihr auf.
+- Das Spiel liegt vermutlich in einem anderen Ordner, und dort sind noch getauschte Dateien. Es dort öffnen und die Wechsel übertragen.
 - Ein anderes Protokoll ist nicht lesbar und könnte zu diesem Spiel gehören.
 - Eine andere Sicherung braucht dieselbe Datei, und ihre eigene Kopie ist beschädigt.
 - Ein Profil verlangt diese Version, und im Katalog fehlt sie. Das nimmt die App vorsorglich auch an, wenn sich nicht alle Profildateien lesen lassen.

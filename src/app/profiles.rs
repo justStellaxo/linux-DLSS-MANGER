@@ -1111,7 +1111,7 @@ fn after_update(ui: &mut Ui, outlook: &Outlook, agreed: &mut Option<String>) -> 
     };
     ui.colored_label(Color32::YELLOW, question);
     let mut yes = agreed.as_ref() == Some(question);
-    ui.checkbox(&mut yes, "Trotzdem die gesicherte Datei zurückholen");
+    theme::checkbox(ui, &mut yes, "Trotzdem die gesicherte Datei zurückholen");
     *agreed = yes.then(|| question.clone());
     yes
 }
@@ -1147,7 +1147,7 @@ fn activation_card(
             ui.colored_label(Color32::LIGHT_RED, blocker);
         }
         if !outlook.blockers.is_empty() {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 if ui.link("Sicherungen öffnen").clicked() {
                     *request = Some(Request::Backups)
                 }

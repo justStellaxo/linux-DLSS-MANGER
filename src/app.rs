@@ -30,6 +30,7 @@ enum Event {
         Result<Option<Box<crate::evidence::Report>>, String>,
     ),
     Operation(Result<String, String>),
+    Stock(versions::Stock),
     Doctor(String),
     Terminal(Result<String, String>, Option<Box<crate::setup::Pending>>),
 }
@@ -154,6 +155,7 @@ impl Manager {
                     self.closing &= result.is_ok();
                     self.message = result.unwrap_or_else(|e| e);
                 }
+                Event::Stock(stock) => self.versions.stocked(stock),
                 Event::Doctor(text) => self.doctor = Some(text),
                 Event::Terminal(result, pending) => self.launched(result, pending),
             }
@@ -677,7 +679,7 @@ mod window {
     fn settle(app: &mut Manager, ctx: &egui::Context) {
         for _ in 0..500 {
             frame(app, ctx, vec![]);
-            if !app.versions.busy && app.inventory.is_some() {
+            if !app.versions.occupied() && app.inventory.is_some() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -824,6 +826,7 @@ mod window {
         s.state = "Wechsel läuft".into();
         storage::save(&dir.join("journal.json"), &s).unwrap();
         app.page = 6;
+        settle(&mut app, &ctx);
         click(&mut app, &ctx, "Aktuellen Stand übernehmen");
         click(&mut app, &ctx, "Stand übernehmen und abschließen");
         settle(&mut app, &ctx);

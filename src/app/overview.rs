@@ -64,7 +64,7 @@ fn problem(ui: &mut Ui, title: &str, text: &str, action: &str) -> bool {
     ui.link(action).clicked()
 }
 impl Manager {
-    fn game_name(&self, root: &std::path::Path) -> String {
+    pub(super) fn game_name(&self, root: &std::path::Path) -> String {
         self.games.iter().find(|g| g.root == root).map_or_else(
             || {
                 root.file_name()

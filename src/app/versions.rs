@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    activation::{self, Installed},
+    activation::Installed,
     catalog::{self, Item, LABELS},
     library::{Family, family},
     signature::Signature,
@@ -8,10 +8,28 @@ use crate::{
 };
 use std::{collections::BTreeMap, path::Path};
 
+mod backups;
 mod sets;
+mod stock;
+pub(super) use stock::Stock;
 
 const TAGS: &str = "releases.json";
 const SL_TAGS: &str = "releases-streamline.json";
+
+const ABOUT: [(&str, &str); 3] = [
+    (
+        "SR · Super Resolution",
+        "Das Spiel rechnet ein kleineres Bild, DLSS vergrößert es. Das bringt mehr Bilder pro Sekunde.",
+    ),
+    (
+        "RR · Ray Reconstruction",
+        "Entfernt das Rauschen bei Raytracing. Nur für Spiele, die es anbieten.",
+    ),
+    (
+        "FG · Frame Generation",
+        "Fügt berechnete Zwischenbilder ein. Braucht eine RTX 40 oder neuer.",
+    ),
+];
 
 #[derive(Default)]
 pub(super) struct Versions {
@@ -31,7 +49,20 @@ pub(super) struct Versions {
     pub busy: bool,
     /// Set while files change, so the window stays open until that is done.
     pub writing: bool,
-    restore: Option<(PathBuf, bool)>,
+    ask: Option<Ask>,
+    stock: stock::Shelf,
+}
+/// An action that waits for the user's answer.
+#[derive(Clone, PartialEq)]
+enum Ask {
+    Restore(PathBuf),
+    /// Keep the files as they are and close the swap.
+    Accept(PathBuf),
+    Backup(PathBuf),
+    Backups,
+    /// The first checksum of a catalog entry.
+    File(String),
+    Files,
 }
 impl Versions {
     pub fn new(root: &Path) -> Self {
@@ -46,7 +77,7 @@ impl Versions {
     pub fn reset(&mut self) {
         self.installed.clear();
         self.picks.clear();
-        self.restore = None
+        self.ask = None
     }
     pub fn inspected(&mut self, root: &Path, data: Installed) {
         self.installed = data;
@@ -57,7 +88,8 @@ impl Versions {
         self.history = swap::snapshots(root);
         self.busy = false;
         self.writing = false;
-        self.restore = None;
+        self.stock.outdated();
+        self.ask = None;
         self.asked = None;
         self.tags = storage::load(&root.join(TAGS)).unwrap_or_default();
         self.sl_tags = storage::load(&root.join(SL_TAGS)).unwrap_or_default();
@@ -125,7 +157,11 @@ impl Manager {
         ui: &Ui,
         job: impl FnOnce(&Path) -> anyhow::Result<String> + Send + 'static,
     ) {
-        self.task(ui, job);
+        let reading = self.versions.stock.reading.clone();
+        self.task(ui, move |data| {
+            let _reading = reading.lock();
+            job(data)
+        });
         self.versions.writing = true;
     }
     pub(super) fn catalog_page(&mut self, ui: &mut Ui) {
@@ -140,61 +176,13 @@ impl Manager {
                 catalog::DOWNLOAD.cancel()
             }
         }
+        self.read_stock(ui);
         let v = &mut self.versions;
         if !v.busy && !v.refreshed && v.all.iter().any(catalog::outdated) {
             v.refreshed = true;
             self.task(ui, catalog::refresh)
         }
         ui.add_enabled_ui(!self.versions.busy, |ui| self.version_selection(ui));
-    }
-    fn catalog_list(&mut self, ui: &mut Ui) {
-        let v = &mut self.versions;
-        let waiting = v.all.iter().filter(|i| i.waiting()).count();
-        if waiting > 0 {
-            ui.colored_label(
-                Color32::YELLOW,
-                format!("Nicht bestätigte Herkunft: {waiting}. Solche Dateien werden erst eingesetzt, wenn du sie unten im Katalog freigibst."),
-            );
-        }
-        let mut accepted = None;
-        ui.collapsing(format!("Lokaler Katalog · {} Dateien", v.all.len()), |ui| {
-            for item in &v.all {
-                ui.label(format!(
-                    "{}   {}    ·    {}",
-                    LABELS[item.kind], item.version, item.source
-                ));
-                ui.monospace(&item.sha);
-                let Some(signature) = &item.signature else {
-                    ui.weak("Signatur noch nicht geprüft");
-                    continue;
-                };
-                ui.colored_label(signature_color(signature), signature.label());
-                if let Some(why) = item.unusable() {
-                    ui.weak(why);
-                } else if !item.waiting() {
-                    if item.accepted && !signature.nvidia() {
-                        ui.weak("Von dir freigegeben");
-                    }
-                } else if v.asked.as_ref() != Some(&item.sha) {
-                    if ui.button("Trotzdem verwenden …").clicked() {
-                        v.asked = Some(item.sha.clone())
-                    }
-                } else {
-                    ui.label("Bei Mods ist eine fehlende oder fremde Signatur normal. Die App kann dann aber nicht erkennen, wer die Datei erstellt hat und ob sie Schadcode enthält. Nur freigeben, wenn du der Quelle vertraust.");
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Ich vertraue der Quelle").clicked() {
-                            accepted = Some(item.sha.clone())
-                        }
-                        if ui.button("Abbrechen").clicked() {
-                            v.asked = None
-                        }
-                    });
-                }
-            }
-        });
-        if let Some(sha) = accepted {
-            self.task(ui, move |data| catalog::accept(data, &sha))
-        }
     }
     fn version_selection(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
@@ -224,25 +212,32 @@ impl Manager {
             });
             ui.weak("Die App prüft bei Windows-DLLs, ob NVIDIA sie signiert hat und ob sie seitdem unverändert sind. Ob ein Zertifikat später widerrufen wurde, prüft sie nicht. Dateien mit beschädigter Signatur nimmt sie nicht an.");
             let v = &mut self.versions;
-            let native = v.has(Family::Native);
             let mut request = None;
             if !v.tags.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     tag_box(ui, "release", &v.tags, &mut v.tag);
                     let mut buttons = vec![(0, "SR laden"), (1, "RR laden"), (2, "FG laden")];
-                    if native {
-                        buttons.extend([
-                            (14, "SR für Linux-Spiel laden"),
-                            (15, "RR für Linux-Spiel laden"),
-                            (16, "FG für Linux-Spiel laden"),
-                        ])
-                    }
+                    let native = [
+                        (14, "SR für Linux-Spiel laden"),
+                        (15, "RR für Linux-Spiel laden"),
+                        (16, "FG für Linux-Spiel laden"),
+                    ];
+                    buttons.extend(native.into_iter().filter(|(kind, _)| v.contains(*kind)));
                     for (kind, name) in buttons {
                         if ui.button(name).clicked() {
                             request = Some((kind, v.tag.clone()))
                         }
                     }
                 });
+            }
+            if !v.tags.is_empty() {
+                for (name, text) in ABOUT {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().interact_size.y = 18.;
+                        ui.strong(name);
+                        ui.weak(text);
+                    });
+                }
             }
             if let Some((k, tag)) = request {
                 self.task(ui, move |data| catalog::download(data, &tag, k))
@@ -259,8 +254,8 @@ impl Manager {
                     self.task(ui, move |data| catalog::download_streamline(data, &tag))
                 }
             }
-            self.catalog_list(ui);
         });
+        self.catalog_list(ui);
         let Some(game) = self.game.clone() else {
             if ui.link("Zuerst ein Spiel auswählen").clicked() {
                 self.page = 1
@@ -396,122 +391,6 @@ impl Manager {
             self.page = 3
         }
     }
-    fn damaged_backup(&mut self, ui: &mut Ui, d: swap::Damaged) {
-        ui.strong("Sicherung mit unlesbarem Protokoll");
-        ui.monospace(d.dir.display().to_string());
-        ui.label(format!("Grund: {}", d.reason));
-        let Some(game) = &d.game else {
-            ui.colored_label(
-                Color32::YELLOW,
-                "Zu welchem Spiel sie gehört, lässt sich nicht feststellen. Ein unterbrochener Wechsel könnte unbemerkt bleiben. Startet ein Spiel nicht mehr, die Spieldateien im Launcher prüfen lassen.",
-            );
-            return;
-        };
-        ui.monospace(game.display().to_string());
-        if d.released {
-            ui.weak(
-                "Von dir freigegeben. Protokoll und Sicherungskopien liegen unverändert im Ordner.",
-            );
-            return;
-        }
-        ui.colored_label(
-            Color32::YELLOW,
-            "Der Profilstarter hält dieses Spiel an, und seine DLLs lassen sich nicht wechseln, bis du es freigibst.",
-        );
-        ui.label("Am besten zuerst die Spieldateien im Launcher prüfen lassen. Er setzt sie auf den Stand des Spiels zurück. Nach der Freigabe gilt die vorhandene Datei als Original. Gelöscht wird nichts.");
-        if !self.versions.busy && ui.button("Spiel freigeben").clicked() {
-            self.write_task(ui, move |data| swap::release(data, &d.dir))
-        }
-    }
-    pub(super) fn backups_page(&mut self, ui: &mut Ui) {
-        let list = swap::snapshots(&self.root);
-        let damaged = swap::damaged(&self.root);
-        if list.is_empty() && damaged.is_empty() {
-            ui.label("Beim ersten DLL-Wechsel wird hier die Sicherung abgelegt.");
-        }
-        if self.versions.busy {
-            ui.spinner();
-        }
-        for d in damaged {
-            card(ui, |ui| self.damaged_backup(ui, d))
-        }
-        for (dir, s) in list {
-            card(ui, |ui| {
-                ui.strong(format!(
-                    "{} UTC    ·    {}",
-                    dir.file_name().unwrap().to_string_lossy(),
-                    s.status()
-                ));
-                ui.monospace(s.game.display().to_string());
-                ui.label(s.files());
-                if !s.note.is_empty() {
-                    ui.weak(&s.note);
-                }
-                let gone = s.live() && !s.game.is_dir();
-                if s.open() {
-                    ui.colored_label(
-                        Color32::YELLOW,
-                        "Unterbrochener Vorgang. Der Profilstarter hält dieses Spiel an, bis er wiederhergestellt oder abgeschlossen ist.",
-                    );
-                } else if gone {
-                    ui.colored_label(Color32::YELLOW, "Spielordner nicht erreichbar.");
-                }
-                if self.versions.busy || !s.live() {
-                    return;
-                }
-                let asked = self
-                    .versions
-                    .restore
-                    .as_ref()
-                    .filter(|(d, _)| *d == dir)
-                    .map(|(_, accept)| *accept);
-                match asked {
-                    Some(false) => {
-                        ui.label("Spiel beendet? Dateien, die noch die gewechselte Version enthalten, werden auf den Stand vor diesem Wechsel zurückgesetzt. Inzwischen geänderte Dateien, etwa nach einem Spielupdate, bleiben unverändert und werden danach genannt.");
-                    }
-                    Some(true) => {
-                        ui.label("Alle Spieldateien so lassen, wie sie jetzt sind, und den Vorgang abschließen? Danach startet das Spiel wieder. Die gesicherten Dateien bleiben im Datenordner. Fehlt der Spielordner nur, weil ein Laufwerk nicht eingehängt ist, zuerst das Laufwerk einhängen.");
-                    }
-                    None => {}
-                }
-                ui.horizontal_wrapped(|ui| match asked {
-                    Some(accept) => {
-                        let label = if accept {
-                            "Stand übernehmen und abschließen"
-                        } else {
-                            "Wiederherstellen"
-                        };
-                        if ui.button(label).clicked() {
-                            let game = s.game.clone();
-                            self.write_task(ui, move |data| {
-                                let mut text = if accept {
-                                    swap::accept(data, &dir)?
-                                } else {
-                                    swap::restore(data, &dir)?
-                                };
-                                if let Some(hint) = activation::mismatch(data, &game) {
-                                    text += &format!("\n{hint}")
-                                }
-                                Ok(text)
-                            })
-                        }
-                        if ui.button("Abbrechen").clicked() {
-                            self.versions.restore = None;
-                        }
-                    }
-                    None => {
-                        if !gone && ui.button("Wiederherstellen …").clicked() {
-                            self.versions.restore = Some((dir.clone(), false))
-                        }
-                        if (s.open() || gone) && ui.button("Aktuellen Stand übernehmen …").clicked()
-                        {
-                            self.versions.restore = Some((dir, true))
-                        }
-                    }
-                });
-            });
-        }
-    }
 }
 impl Versions {
     pub fn pinned(&self) -> BTreeMap<PathBuf, String> {
@@ -598,3 +477,5 @@ fn download_row_shows_progress_and_cancels() {
     assert!(press(false));
     assert!(draw((3 << 20, None), vec![]).2.contains("3.0 MiB geladen"));
 }
+#[cfg(test)]
+mod tests;

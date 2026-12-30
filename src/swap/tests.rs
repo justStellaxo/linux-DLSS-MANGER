@@ -457,6 +457,7 @@ fn leftover_preparation_does_not_block() {
         state: PREPARING.into(),
         rows: vec![],
         note: String::new(),
+        removed: false,
     };
     storage::save(&dir.join("journal.json"), &s).unwrap();
     t.apply(&t.changes).unwrap();
@@ -913,4 +914,286 @@ fn real_dll_transaction() {
     for c in changes {
         check(&game, &c.path, &c.before.sha).unwrap()
     }
+}
+/// Reason for keeping the newest-first backup with this number, `None` if it may go.
+fn kept(t: &Setup, dir: &Path) -> Option<String> {
+    let all = backups(&t.data);
+    all.into_iter().find(|b| b.dir == dir).unwrap().keep
+}
+#[track_caller]
+fn stays(t: &Setup, dir: &Path, part: &str) {
+    let why = kept(t, dir).expect("kept");
+    assert!(why.contains(part), "{why}");
+    // A request does not help either, for example from a page that is out of date.
+    let text = remove(&t.data, &[dir.into()]).unwrap();
+    assert!(text.contains(part), "{text}");
+    assert!(dir.join("0.bak").exists() && !t.state(dir).removed);
+}
+#[track_caller]
+fn goes(t: &Setup, dirs: &[&Path]) {
+    let dirs: Vec<_> = dirs.iter().map(|d| d.to_path_buf()).collect();
+    for dir in &dirs {
+        assert_eq!(kept(t, dir), None);
+    }
+    let game: Vec<_> = t.changes.iter().map(|c| fs::read(&c.path).ok()).collect();
+    remove(&t.data, &dirs).unwrap();
+    for dir in &dirs {
+        assert!(cleanup_copies(dir) == 0 && t.state(dir).removed);
+        assert!(!backups(&t.data).iter().any(|b| b.dir == *dir));
+    }
+    let after: Vec<_> = t.changes.iter().map(|c| fs::read(&c.path).ok()).collect();
+    assert_eq!(game, after);
+}
+fn cleanup_copies(dir: &Path) -> usize {
+    entries(dir)
+        .filter(|p| p.extension() == Some("bak".as_ref()))
+        .count()
+}
+/// A swap of the first file to a new version with this content.
+fn next(t: &Setup, tail: &[u8]) -> PathBuf {
+    let new = catalog::put(&t.data, 2, &fg(tail), "Test").unwrap();
+    t.apply(&[change(&t.changes[0].path, &new)]).unwrap()
+}
+#[test]
+fn there_and_back_leaves_removable_backups_and_the_right_original() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    stays(&t, &first, "gilt noch");
+    let second = t.back(&t.changes[..1]);
+    // One after the other, in the order that would mislead without the journals.
+    goes(&t, &[&second]);
+    assert!(snapshots(&t.data).iter().all(|(_, s)| !s.live()));
+    goes(&t, &[&first]);
+    assert_eq!(t.original(0), t.changes[0].before.sha);
+    // The game now ships the version that was swapped in before.
+    fs::write(&t.changes[0].path, fg(b"new")).unwrap();
+    assert_eq!(t.original(0), t.changes[0].after.sha);
+    assert!(t.swapped().is_empty() && damaged(&t.data).is_empty());
+    let third = next(&t, b"third");
+    assert_eq!(t.original(0), t.changes[0].after.sha);
+    stays(&t, &third, "gilt noch");
+    restore(&t.data, &third).unwrap();
+    assert!(t.holds(0, &t.changes[0].after.sha));
+}
+#[test]
+fn a_series_keeps_all_steps_until_it_ends() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    let second = next(&t, b"third");
+    stays(&t, &first, "gilt noch");
+    stays(&t, &second, "gilt noch");
+    // The catalog no longer has the original, so the way back needs the first backup.
+    fs::remove_file(t.changes[0].before.path(&t.data)).unwrap();
+    restore(&t.data, &second).unwrap();
+    goes(&t, &[&second]);
+    stays(&t, &first, "gilt noch");
+    restore(&t.data, &first).unwrap();
+    assert!(t.holds(0, &t.changes[0].before.sha));
+    goes(&t, &[&first]);
+    assert_eq!(t.original(0), t.changes[0].before.sha);
+}
+#[test]
+fn a_game_update_ends_the_need() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    fs::write(&t.changes[0].path, fg(b"update")).unwrap();
+    // Until the user has closed it, the swap still counts.
+    stays(&t, &first, "gilt noch");
+    let second = next(&t, b"third");
+    goes(&t, &[&first]);
+    stays(&t, &second, "gilt noch");
+    // Going back does not revive the removed one.
+    restore(&t.data, &second).unwrap();
+    assert!(t.holds(0, &hash(&fg(b"update"))));
+    assert!(snapshots(&t.data).iter().all(|(_, s)| !s.live()));
+    goes(&t, &[&second]);
+    // Without a later swap the way leads over the restore.
+    let third = next(&t, b"new");
+    fs::write(&t.changes[0].path, fg(b"again")).unwrap();
+    restore(&t.data, &third).unwrap();
+    goes(&t, &[&third]);
+    assert_eq!(t.original(0), hash(&fg(b"again")));
+}
+#[test]
+fn the_same_original_in_two_games() {
+    let t = setup();
+    let done = t.apply(&t.changes[..1]).unwrap();
+    t.back(&t.changes[..1]);
+    // Another game with the same file, still swapped.
+    let game = t.game.with_file_name("other");
+    let path = game.join(library::NAMES[2]);
+    fs::create_dir(&game).unwrap();
+    fs::write(&path, fg(b"")).unwrap();
+    let there = change(&path, &t.changes[0].after);
+    let live = apply(&lock(&t.data).unwrap(), &t.data, &game, &[there]).unwrap();
+    stays(&t, &live, "gilt noch");
+    // Its own copy is damaged, so the finished backup of the first game may be the last one.
+    let own = fs::read(live.join("0.bak")).unwrap();
+    fs::write(live.join("0.bak"), b"damaged").unwrap();
+    fs::remove_file(t.changes[0].before.path(&t.data)).unwrap();
+    stays(&t, &done, "beschädigt");
+    restore(&t.data, &live).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), fg(b""));
+    // With an intact copy each game stands for itself.
+    let there = change(&path, &t.changes[0].after);
+    let live = apply(&lock(&t.data).unwrap(), &t.data, &game, &[there]).unwrap();
+    assert_eq!(fs::read(live.join("0.bak")).unwrap(), own);
+    goes(&t, &[&done]);
+    restore(&t.data, &live).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), fg(b""));
+}
+#[test]
+fn backups_of_native_libraries() {
+    let n = native_setup();
+    let (t, path) = (&n.t, n.path(0));
+    let first = t.apply(&[change(&path, &n.new[0])]).unwrap();
+    // Nothing was replaced, so there is no copy, but the journal still tells who added the file.
+    assert_eq!(cleanup_copies(&first), 0);
+    assert!(kept(t, &first).unwrap().contains("gilt noch"));
+    let both = [n.remove(0), change(&n.path(1), &n.new[1])];
+    let second = t.apply(&both).unwrap();
+    assert!(kept(t, &second).unwrap().contains("gilt noch"));
+    goes(t, &[&first]);
+    assert!(n.original(1).is_empty());
+    restore(&t.data, &second).unwrap();
+    assert!(!path.exists() && !n.path(1).exists() && n.untouched());
+    goes(t, &[&second]);
+    assert!(n.untouched());
+}
+#[test]
+fn a_streamline_set_goes_or_stays_as_a_whole() {
+    use crate::signature::testca::{Style, sign};
+    let t = setup();
+    let file = |name: &str, minor| sign(dll(name, [2, minor, 0, 0], b""), &Style::default());
+    let mut changes = Vec::new();
+    for name in ["sl.interposer.dll", "sl.common.dll"] {
+        let path = t.game.join("a").join(name);
+        fs::write(&path, file(name, 7)).unwrap();
+        let kind = component(&path).unwrap();
+        let new = catalog::store(&t.data, kind, &file(name, 10), "Test").unwrap();
+        changes.push(change(&path, &new));
+    }
+    let first = t.apply(&changes).unwrap();
+    // An update has replaced one file only.
+    fs::write(&changes[0].path, file("sl.interposer.dll", 9)).unwrap();
+    stays(&t, &first, "gilt noch");
+    assert_eq!(cleanup_copies(&first), 2);
+    restore(&t.data, &first).unwrap();
+    assert_eq!(digest(&changes[1].path).unwrap(), changes[1].before.sha);
+    goes(&t, &[&first]);
+}
+#[test]
+fn unreadable_journals_keep_everything_they_might_concern() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    let second = t.back(&t.changes[..1]);
+    let journal = second.join("journal.json");
+    let whole = fs::read(&journal).unwrap();
+    let broken = t.data.join("backups/2026-01-01_00-00-00_1");
+    fs::create_dir_all(&broken).unwrap();
+    let write = |content: &[u8]| fs::write(broken.join("journal.json"), content).unwrap();
+    write(b"{\"game\":\"/anderes/Spiel\",");
+    assert_eq!(kept(&t, &first), None);
+    for content in [&b""[..], &whole[..whole.len() / 2]] {
+        write(content);
+        stays(&t, &first, "nicht lesbar");
+    }
+    // It is no backup of the list itself and is never removed.
+    let text = remove(&t.data, std::slice::from_ref(&broken)).unwrap();
+    assert!(text.starts_with("Keine") && broken.join("journal.json").exists());
+    release(&t.data, &broken).unwrap();
+    goes(&t, &[&first, &second]);
+    // The journal of a needed backup breaks: its copies stay.
+    let live = t.apply(&t.changes[..1]).unwrap();
+    fs::write(live.join("journal.json"), b"{").unwrap();
+    remove(&t.data, std::slice::from_ref(&live)).unwrap();
+    assert!(live.join("0.bak").exists());
+}
+#[test]
+fn a_missing_drive_is_no_deleted_game() {
+    let t = setup_in("drive/game");
+    let drive = t.game.parent().unwrap();
+    let away = drive.with_file_name("away");
+    let first = t.apply(&t.changes).unwrap();
+    fs::rename(drive, &away).unwrap();
+    for empty in [false, true] {
+        if empty {
+            fs::create_dir(drive).unwrap()
+        }
+        stays(&t, &first, "gilt noch");
+    }
+    // The user closes it by mistake, although the game still holds the other version.
+    accept(&t.data, &first).unwrap();
+    stays(&t, &first, "Laufwerk");
+    fs::remove_dir(drive).unwrap();
+    stays(&t, &first, "Laufwerk");
+    fs::rename(&away, drive).unwrap();
+    stays(&t, &first, "Im Spiel liegt noch");
+    let second = next(&t, b"third");
+    fs::write(&t.changes[1].path, fg(b"update")).unwrap();
+    stays(&t, &first, "späterer Wechsel");
+    restore(&t.data, &second).unwrap();
+    stays(&t, &first, "Im Spiel liegt noch");
+    // The drive is there and holds other games, but this one was deleted.
+    fs::create_dir(drive.join("other")).unwrap();
+    fs::remove_dir_all(&t.game).unwrap();
+    goes(&t, &[&first]);
+}
+#[test]
+fn interrupted_removal_can_be_repeated() {
+    for full in [false, true] {
+        let t = setup();
+        let first = t.apply(&t.changes).unwrap();
+        restore(&t.data, &first).unwrap();
+        hooks::WRITES.set(Some(1));
+        let result = remove(&t.data, std::slice::from_ref(&first));
+        reset_hooks();
+        assert!(result.is_err() && t.state(&first).removed);
+        assert_eq!(cleanup_copies(&first), 1);
+        if full {
+            // Stopped before the journal was marked.
+            let mut s = t.state(&first);
+            s.removed = false;
+            storage::save(&first.join("journal.json"), &s).unwrap();
+        }
+        // Nothing else suffers from it.
+        assert!(damaged(&t.data).is_empty() && t.originals());
+        let live = t.apply(&t.changes).unwrap();
+        restore(&t.data, &live).unwrap();
+        assert_eq!(kept(&t, &first), None);
+        goes(&t, &[&first]);
+    }
+}
+#[test]
+fn removal_respects_swaps_starts_and_open_operations() {
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    let second = t.back(&t.changes[..1]);
+    let all = [first.clone(), second];
+    let held = lock(&t.data).unwrap();
+    assert!(remove(&t.data, &all).is_err());
+    drop(held);
+    let start = start_lock(&t.data, Duration::ZERO).unwrap();
+    assert!(remove(&t.data, &all).is_err());
+    drop(start);
+    assert_eq!(cleanup_copies(&first), 1);
+    let open = t.interrupt();
+    stays(&t, &open, "unterbrochen");
+    assert_eq!(remove(&t.data, &all).unwrap().lines().count(), 1);
+    restore(&t.data, &open).unwrap();
+    assert!(t.originals());
+}
+#[test]
+fn a_pinned_version_without_a_catalog_copy_stays() {
+    use crate::{book::Book, profile::Profile};
+    let t = setup();
+    let first = t.apply(&t.changes[..1]).unwrap();
+    restore(&t.data, &first).unwrap();
+    let before = &t.changes[0].before;
+    let mut p = Profile::default();
+    p.dlls.insert(t.changes[0].path.clone(), before.sha.clone());
+    Book::save(&t.data, &t.game, "Alt", &p, None).unwrap();
+    assert_eq!(kept(&t, &first), None);
+    fs::remove_file(before.path(&t.data)).unwrap();
+    stays(&t, &first, "Profil „Alt“");
 }

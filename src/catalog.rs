@@ -562,6 +562,7 @@ pub fn download_streamline(root: &Path, tag: &str) -> Result<String> {
     ))
 }
 mod remote;
+pub mod usage;
 #[test]
 fn rejects_fake_payload_and_unsafe_tags() {
     assert!(valid_tag("v310.9.16"));

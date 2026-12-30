@@ -15,8 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod cleanup;
 mod damaged;
 pub mod rules;
+pub use cleanup::{Backup, backups, remove};
 pub use damaged::{Damaged, damaged, damaged_for, release};
 
 /// Backups are being written, no game file has been touched yet.
@@ -55,6 +57,9 @@ pub struct Snapshot {
     /// What the last restore or close left as it was.
     #[serde(default)]
     pub note: String,
+    /// The user has removed the copies. The journal still tells which file is the original.
+    #[serde(default)]
+    pub removed: bool,
 }
 impl Snapshot {
     pub fn files(&self) -> String {
@@ -90,6 +95,12 @@ impl Snapshot {
         self.rows
             .iter()
             .filter(|r| self.counts() && !r.closed && !r.settled)
+    }
+    /// Checksums before and after the swap, for files that still depend on it.
+    pub fn needed(&self) -> impl Iterator<Item = (&str, &str)> {
+        let rows = self.rows.iter();
+        rows.filter(|r| self.open() || self.live_rows().any(|l| l.relative == r.relative))
+            .map(|r| (r.old.as_str(), r.new.as_str()))
     }
 }
 pub type History = Vec<(PathBuf, Snapshot)>;
@@ -706,8 +717,9 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         .all(|c| original(&history, &c.path, &c.before.sha) == c.after.sha);
     ensure!(
         back || !inv.incomplete && inv.protected.is_empty(),
-        "{}",
-        confirm::short(&inv.reasons())
+        "{}\n{}",
+        confirm::short(&inv.reasons()),
+        inv.advice().unwrap_or_default()
     );
     ensure!(
         !inv.update.blocks(),
@@ -795,6 +807,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
         state: PREPARING.into(),
         rows,
         note: String::new(),
+        removed: false,
     };
     let prepared = (|| -> Result<()> {
         storage::save(&journal, &s)?;

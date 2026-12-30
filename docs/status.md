@@ -76,7 +76,7 @@ Kein Einrichtungsbefehl wurde bisher ausgeführt. Die Befehle stammen aus den Qu
 
 `packaging/check-install.sh` prüft Installation, Update und Deinstallation in einem temporären Benutzerordner. Die Deinstallation behält Profile und Sicherungen. Sie löscht keine Daten, solange Spieldateien getauscht sind. Das Paket enthält keine NVIDIA-Dateien und keine Mods. Es wurde kein GitHub-Release erstellt.
 
-Der GitHub-Ablauf „Package“ baut dasselbe Paket. Er lässt sich erst starten, wenn er auf dem Hauptzweig liegt, und ist bisher nicht gelaufen.
+Der von Hand startbare GitHub-Ablauf „Package“ baut und prüft dieses Paket. Das Ergebnis liegt sieben Tage beim jeweiligen Lauf.
 
 Das Projekt steht seit dem 30. Dezember 2026 unter der MIT-Lizenz. Das Paket enthält `LICENSE` und die Lizenzhinweise der eingebundenen Pakete, Schriften und Daten.
 

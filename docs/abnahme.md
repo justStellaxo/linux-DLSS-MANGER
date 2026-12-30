@@ -12,6 +12,8 @@ cargo build --release --locked
 target/release/dlss-manager --version
 target/release/dlss-manager --diagnose
 target/release/dlss-manager --smoke-test
+./packaging/package.sh
+./packaging/check-install.sh dlss-manager-1.0.0-alpha.1-linux-x86_64.tar.gz
 ```
 
 Der Fenstertest öffnet auf einem vorhandenen Desktop alle sieben Seiten und schließt anschließend. Die regulären Tests verwenden temporäre Ordner, synthetische Spiele, Treiber und CSV-Daten. Zwei zusätzliche Tests laufen getrennt.

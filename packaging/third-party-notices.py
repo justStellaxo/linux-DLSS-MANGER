@@ -4,8 +4,9 @@
 Usage: third-party-notices.py OUTPUT
 
 Reads `cargo tree`, `cargo metadata`, the unpacked crates in the cargo registry
-and the notices of the installed Rust toolchain. Exits with an error for every
-crate whose license is unknown, not reviewed or not backed by a text.
+and the notices of the installed Rust toolchain, and the data files embedded in
+the binary. Exits with an error for every crate or data file whose license is
+unknown, not reviewed or not backed by a text.
 """
 
 import collections
@@ -50,6 +51,13 @@ NOTES = {
     "Lizenzen. winit verwendet daraus blur.xml (LGPL-2.1-or-later, Copyright 2015 Martin Gräßlin und Marco Martin) "
     "für erzeugten Schnittstellencode. Die Datei ist unverändert und liegt dem Paket unter der genannten Adresse bei. "
     "Mit dem öffentlichen Quelltext von DLSS Manager lässt sich das Programm mit einer geänderten Fassung neu bauen.",
+}
+
+# Data files compiled into the binary and what they took from the project named in their "source" field.
+DATA = ROOT / "src/library/data"
+DATA_FILES = {
+    "anticheat-rules.json": "Datei- und Ordnernamen von Anti-Cheat-Systemen, zum Teil aus rules.ini übernommen",
+    "anticheat-steam-apps.json": "Steam-Spiele mit bekanntem Anti-Cheat, Auszug aus games.json",
 }
 
 # Parts of the Rust standard library that come from the Rust repository itself.
@@ -251,6 +259,26 @@ def describe(package, texts, standard):
     return "\n".join(lines)
 
 
+def embedded_data(texts):
+    """Describe the data files from the origin and the license text that each of them carries."""
+    if {path.name for path in DATA.iterdir()} != set(DATA_FILES):
+        raise ValueError(f"{DATA}: Dateien haben sich geändert, Herkunft und Lizenz in DATA_FILES eintragen")
+    result = []
+    for name, content in DATA_FILES.items():
+        data = json.loads((DATA / name).read_text(encoding="utf-8"))
+        for field in ("source", "commit", "license"):
+            if not isinstance(data.get(field), str) or not data[field].strip():
+                raise ValueError(f"{name}: Feld {field} fehlt oder ist leer")
+        if not data["license"].startswith("MIT License\n"):
+            raise ValueError(f"{name}: Lizenz nicht geprüft: {data['license'].splitlines()[0]}")
+        number = texts.add(data["license"], f"{name} (eingebettete Daten)")
+        result.append(
+            f"{name}\n  Inhalt: {content}\n  Lizenz: MIT\n  Quelle: {data['source']}\n"
+            f"  Stand: Commit {data['commit']}\n  Texte: [{number}]"
+        )
+    return result
+
+
 def plain(fragment):
     text = html.unescape(re.sub(r"<[^>]+>", "", fragment))
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
@@ -326,20 +354,23 @@ def main():
             errors.append(str(error))
     if errors:
         sys.exit("Lizenzangaben unvollständig:\n" + "\n".join(errors))
+    data = embedded_data(texts)
     library = standard_library(target, sysroot, texts)
     counts = collections.Counter(package["license"] for package in packages)
 
     line = "=" * 80
     sections = [
         "Lizenzhinweise zu DLSS Manager",
-        "DLSS Manager steht unter der MIT-Lizenz, siehe LICENSE. Das Programm enthält die folgenden Pakete und\n"
-        "Schriften anderer Urheber. Dafür gelten deren Lizenzen. Nummern in eckigen Klammern verweisen auf die Texte\n"
-        "am Ende. Gleiche Texte sind nur einmal enthalten.\n\n"
+        "DLSS Manager steht unter der MIT-Lizenz, siehe LICENSE. Das Programm enthält die folgenden Pakete,\n"
+        "Schriften und Daten anderer Urheber. Dafür gelten deren Lizenzen. Nummern in eckigen Klammern verweisen auf\n"
+        "die Texte am Ende. Gleiche Texte sind nur einmal enthalten.\n\n"
         f"Erzeugt mit packaging/third-party-notices.py für {target} und {rustc.splitlines()[0]}.",
         f"{line}\nLizenzangaben der {len(packages)} Pakete\n{line}",
         "\n".join(f"{count:4}  {name}" for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))),
         f"{line}\nPakete\n{line}",
         *entries,
+        f"{line}\nEingebettete Daten\n{line}",
+        *data,
         f"{line}\nRust-Standardbibliothek\n{line}",
         "Bei mehreren Versionen eines Pakets nennt die Rust-Toolchain nicht, welche davon eingebunden ist.",
         *library,
@@ -350,7 +381,7 @@ def main():
         ),
     ]
     Path(sys.argv[1]).write_text("\n\n".join(sections) + "\n", encoding="utf-8")
-    print(f"Lizenzhinweise für {len(packages)} Pakete mit {len(texts.entries)} Texten erzeugt.")
+    print(f"Lizenzhinweise für {len(packages)} Pakete und {len(data)} Datendateien mit {len(texts.entries)} Texten erzeugt.")
 
 
 if __name__ == "__main__":

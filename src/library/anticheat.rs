@@ -21,7 +21,7 @@ pub struct Rule {
     apps: Vec<String>,
     pub text: String,
     pub sources: Vec<String>,
-    /// Names without a public source, kept because a miss is worse than a false alarm.
+    /// Names with a weak public source or none, kept because a miss is worse than a false alarm.
     unconfirmed: Vec<String>,
 }
 impl Default for Rule {

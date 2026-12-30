@@ -1,6 +1,9 @@
 {
-  "about": "Marker names are compared without regard to case and must match completely. One '*' at the start or end stands for any characters and is only used where the rest is unmistakable. 'folders' match directories, 'files' match files. level 'block' forbids changes, 'note' is only shown. 'apps' are the names this vendor has in anticheat-steam-apps.json.",
+  "about": "Marker names are compared without regard to case and must match completely. One '*' at the start or end stands for any characters and is only used where the rest is unmistakable. 'folders' match directories, 'files' match files. level 'block' forbids changes, 'note' is only shown. 'apps' are the names this vendor has in anticheat-steam-apps.json. 'unconfirmed' lists names with a weak public source or none. 'source', 'commit' and 'license' belong to the project whose rules.ini many of the names were taken from.",
   "checked": "2026-12-30",
+  "source": "https://github.com/SteamDatabase/FileDetectionRuleSets",
+  "commit": "243cf741921d2c8fd6b844f83831edf4692cf788",
+  "license": "MIT License\n\nCopyright (c) 2021 SteamDB\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
   "rules": [
     {
       "vendor": "Easy Anti-Cheat", "level": "block",
@@ -45,7 +48,8 @@
     {
       "vendor": "HoYo-Schutz (miHoYo)", "level": "block",
       "files": ["hoyokprotect.sys", "mhyprot.sys", "mhyprot2.sys", "mhyprot3.sys", "mhyprotect.sys", "mhyprotnap.sys", "mhyprotrpg.sys", "mhypbase.dll"],
-      "sources": ["https://codeberg.org/Krock/dawn/issues/480", "https://github.com/yaagl/yet-another-anime-game-launcher/issues/508", "https://www.trendmicro.com/en_us/research/22/h/ransomware-actor-abuses-genshin-impact-anti-cheat-driver-to-kill-antivirus.html", "https://www.loldrivers.io/drivers/2aa003cd-5f36-46a6-ae3d-f5afc2c8baa3/"]
+      "sources": ["https://codeberg.org/Krock/dawn/issues/480", "https://github.com/yaagl/yet-another-anime-game-launcher/issues/508", "https://www.trendmicro.com/en_us/research/22/h/ransomware-actor-abuses-genshin-impact-anti-cheat-driver-to-kill-antivirus.html", "https://www.loldrivers.io/drivers/2aa003cd-5f36-46a6-ae3d-f5afc2c8baa3/"],
+      "unconfirmed": ["mhyprot.sys"]
     },
     {
       "vendor": "Denuvo Anti-Cheat", "level": "block",
@@ -63,7 +67,8 @@
       "vendor": "FACEIT Anti-Cheat", "level": "block",
       "files": ["faceit.sys", "faceit_ac.sys", "faceitclient.exe", "faceitservice.exe"],
       "folders": ["faceit ac"],
-      "sources": ["https://support.faceit.com/hc/en-us/articles/360014175140-Troubleshooting-blue-screens", "https://malwaretips.com/blogs/uninstall-faceit-anti-cheat/", "https://advanceduninstaller.com/FACEIT-Anti-Cheat-90bc34bea9619a34e0ffd005c496ad9a-application.htm"]
+      "sources": ["https://support.faceit.com/hc/en-us/articles/360014175140-Troubleshooting-blue-screens", "https://malwaretips.com/blogs/uninstall-faceit-anti-cheat/", "https://advanceduninstaller.com/FACEIT-Anti-Cheat-90bc34bea9619a34e0ffd005c496ad9a-application.htm"],
+      "unconfirmed": ["faceit.sys"]
     },
     {
       "vendor": "Anti-Cheat Expert (Tencent ACE)", "level": "block",
@@ -81,7 +86,8 @@
     {
       "vendor": "Hyperion (Byfron, Roblox)", "level": "block",
       "files": ["robloxplayerbeta.exe", "robloxplayerbeta.dll"],
-      "sources": ["https://devforum.roblox.com/t/the-new-roblox-64-bit-byfron-client-forbids-wine-users-from-using-it-most-likely-unintentional/2305528", "https://itsfoss.com/news/roblox-linux-end/"]
+      "sources": ["https://devforum.roblox.com/t/the-new-roblox-64-bit-byfron-client-forbids-wine-users-from-using-it-most-likely-unintentional/2305528", "https://itsfoss.com/news/roblox-linux-end/"],
+      "unconfirmed": ["robloxplayerbeta.dll"]
     },
     {
       "vendor": "EA Javelin Anticheat", "level": "block",

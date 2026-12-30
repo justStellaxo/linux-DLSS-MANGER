@@ -1,8 +1,8 @@
 mod common;
 
 use common::*;
-use gpu_unlocker::text::{Lang, Text};
-use gpu_unlocker::upstream::Unlocker;
+use gpu_unlocker::text::{Lang, Text, format_bytes};
+use gpu_unlocker::upstream::{BAR_URL, P2P_URL, Unlocker};
 use gpu_unlocker::*;
 use std::os::unix::fs::symlink;
 
@@ -952,5 +952,54 @@ fn dracut_is_recognized_next_to_initramfs_tools() {
                 .hurdles
                 .contains(&Hurdle::DracutNotCovered)
         );
+    }
+}
+
+#[test]
+fn wording_for_people() {
+    assert_eq!(format_bytes(256 * MIB, Lang::De), "256 MiB");
+    assert_eq!(format_bytes(8192 * MIB, Lang::De), "8,0 GiB");
+    assert_eq!(format_bytes(8192 * MIB, Lang::En), "8.0 GiB");
+    let report = Machine::example().scan();
+    let small = unlock(&report, AMPERE, UnlockId::ResizableBar);
+    let hurdle = &small.hurdles[0];
+    assert!(
+        hurdle
+            .text(Lang::De)
+            .contains("mit 256 MiB kleiner als der Grafikspeicher mit 8,0 GiB")
+    );
+    assert_eq!(hurdle.url_for(small.id), Some(BAR_URL));
+    assert_eq!(hurdle.url(), Some(P2P_URL));
+    assert!(
+        small
+            .state_text(Lang::De)
+            .starts_with("nicht eingeschaltet")
+    );
+    let large = unlock(&report, BLACKWELL_1, UnlockId::ResizableBar);
+    assert!(large.state_text(Lang::En).starts_with("switched on"));
+
+    // A message of the kernel is not a proof of an effect.
+    let states = [State::Requested, State::Reported];
+    for state in states {
+        assert!(!state.text(Lang::De).contains("aktiv"));
+        assert!(!state.text(Lang::En).contains("active"));
+    }
+    let rate = State::Measured {
+        ratio: 0.98,
+        rate: Rate::Full,
+    };
+    assert!(rate.text(Lang::De).contains("0,98"));
+    let speed = P2pState::Verified { gb_per_s: 12.34 };
+    assert_eq!(speed.text(Lang::De), "Daten geprüft, 12,3 GB/s");
+    for lang in [Lang::De, Lang::En] {
+        let host = &report.host;
+        for text in [
+            report.cards[0].driver.text(lang),
+            host.secure_boot.text(lang),
+            host.iommu.text(lang),
+            host.kernel_log.text(lang),
+        ] {
+            assert!(!text.is_empty());
+        }
     }
 }

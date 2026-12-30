@@ -23,7 +23,7 @@ pub use pci::{Chip, Generation, chip_of, normalize_pci};
 pub use plan::*;
 pub use report::*;
 pub use scan::scan;
-pub use script::{Phase, quote, render_script};
+pub use script::{Phase, quote, render_command, render_script, render_steps};
 pub use sources::{JOURNAL, SMI_P2P_READ, SMI_P2P_WRITE, SMI_QUERY, Sources};
 
 #[cfg(doctest)]

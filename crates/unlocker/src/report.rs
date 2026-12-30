@@ -477,7 +477,19 @@ impl CautionKind {
 }
 
 impl Hurdle {
-    /// Where upstream describes the problem, if it does.
+    /// Like [`Hurdle::url`], for a hurdle found on an unlock of a card. A small
+    /// memory window is a different matter there than between two cards.
+    pub fn url_for(&self, id: UnlockId) -> Option<&'static str> {
+        match (self, id) {
+            (Self::BarTooSmall { .. }, UnlockId::ResizableBar | UnlockId::NvdriverResizableBar) => {
+                Some(crate::upstream::BAR_URL)
+            }
+            _ => self.url(),
+        }
+    }
+
+    /// Where upstream describes the problem, if it does. A small memory window
+    /// counts as a problem of P2P here, see [`Hurdle::url_for`].
     pub fn url(&self) -> Option<&'static str> {
         Some(match self {
             Self::KernelTooNew { .. } => "https://github.com/Zagitta/gpu-unlock/issues/417",

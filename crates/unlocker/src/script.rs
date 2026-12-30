@@ -2,6 +2,7 @@
 
 use crate::plan::{CommandLine, Plan, Privilege, Step};
 use crate::text::{Label, Lang, Text};
+use crate::upstream::PROOF;
 use serde::{Deserialize, Serialize};
 
 /// Part of a plan. A reboot lies between them, so each is its own script.
@@ -53,6 +54,15 @@ fn comment(out: &mut String, text: &str) {
     }
 }
 
+/// The shell line of a step exactly as the script runs or prints it, with
+/// `sudo` where the step needs it. `None` for steps without a command.
+pub fn render_command(step: &Step) -> Option<String> {
+    step.command
+        .as_ref()
+        .filter(|c| !c.argv.is_empty())
+        .map(|c| command(c, step.privilege))
+}
+
 fn command(command: &CommandLine, privilege: Privilege) -> String {
     let mut words: Vec<_> = command.argv.iter().map(|w| quote(w)).collect();
     if let (Some(first), Some(word)) = (words.first_mut(), command.argv.first()) {
@@ -72,14 +82,10 @@ fn command(command: &CommandLine, privilege: Privilege) -> String {
 }
 
 fn step(out: &mut String, step: &Step, number: usize, phase: Phase, lang: Lang) {
-    let line = step
-        .command
-        .as_ref()
-        .filter(|c| !c.argv.is_empty())
-        .map(|c| command(c, step.privilege));
+    let line = render_command(step);
     // Printed, not only a comment: after an error the last heading tells which
     // step failed and what to do.
-    let heading = format!("{number}. {}", step.kind.text(lang));
+    let heading = format!("{number}. {}", step.text(lang));
     out.push_str(&format!("\nsay {}\n", quote(&heading)));
     if step.reboot || step.manual {
         // The script neither restarts the machine nor guesses that something
@@ -132,18 +138,32 @@ pub fn render_script(plan: &Plan, phase: Phase, lang: Lang) -> String {
             }
         }
     }
-    out.push_str("set -eu\nsay() { printf '\\n%s\\n' \"$1\"; }\n");
-    out.push_str(&format!(
-        "if [ \"$(id -u)\" -eq 0 ]; then\n  printf '%s\\n' {} >&2\n  exit 1\nfi\n",
-        quote(&Label::NotAsRoot.text(lang))
-    ));
     let steps = match phase {
         Phase::Apply => &plan.steps,
         Phase::Verify => &plan.verify,
         Phase::Undo => &plan.undo,
     };
-    for (at, item) in steps.iter().enumerate() {
-        step(&mut out, item, at + 1, phase, lang);
-    }
+    body(&mut out, steps, phase, lang);
     out
+}
+
+/// Renders steps without a plan around them, such as those of
+/// [`crate::verify_steps`]. Same rules as [`render_script`].
+pub fn render_steps(steps: &[Step], phase: Phase, lang: Lang) -> String {
+    let mut out = String::from("#!/bin/sh\n");
+    comment(&mut out, &phase.text(lang));
+    comment(&mut out, &PROOF.text(lang));
+    body(&mut out, steps, phase, lang);
+    out
+}
+
+fn body(out: &mut String, steps: &[Step], phase: Phase, lang: Lang) {
+    out.push_str("set -eu\nsay() { printf '\\n%s\\n' \"$1\"; }\n");
+    out.push_str(&format!(
+        "if [ \"$(id -u)\" -eq 0 ]; then\n  printf '%s\\n' {} >&2\n  exit 1\nfi\n",
+        quote(&Label::NotAsRoot.text(lang))
+    ));
+    for (at, item) in steps.iter().enumerate() {
+        step(out, item, at + 1, phase, lang);
+    }
 }

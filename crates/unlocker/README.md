@@ -66,6 +66,17 @@ P2P gehört zu einem Kartenpaar und hat eigene Zustände: `NotOffered`, `Offered
 
 ## Pläne
 
-Ein `Plan` enthält Schritte, Prüfungen und den Rückweg. Ausführen muss ihn das aufrufende Programm oder der Nutzer. Das Feld `proof` sagt, wie gut die Befehle belegt sind. Zurzeit sind sie **nur aus den Quellen der Projekte gelesen** und noch nie ausprobiert. Upstream-Stände, Kartentabellen und Befehle stehen gesammelt in `src/upstream.rs`.
+Ein `Plan` enthält Schritte, Prüfungen und den Rückweg. Ausführen muss ihn das aufrufende Programm oder der Nutzer. Das Feld `proof` sagt, wie gut die Befehle belegt sind. Zurzeit sind sie **nur aus den Quellen der Projekte gelesen** und noch nie ausprobiert. Nach einem beendeten Probelauf ist das Modul installiert und nirgends eingetragen. `Action::Disable { remove_packages: true }` entfernt dann die Pakete, sonst lautet die Antwort `NothingToDo`.
+
+| Funktion | Zweck |
+|---|---|
+| `render_script` | ein Abschnitt eines Plans als Skript |
+| `verify_steps`, `render_steps` | nur die Prüfungen, auch wenn schon alles eingerichtet ist |
+| `render_command` | die Befehlszeile eines einzelnen Schritts |
+| `Hurdle::url_for` | Quelle einer Hürde, passend zum Unlock |
+| `Unlock::state_text` | Zustand als Satz, bei Resizable BAR mit eigener Formulierung |
+| `text::format_bytes` | Größen wie in den übrigen Texten |
+
+Upstream-Stände, Kartentabellen und Befehle stehen gesammelt in `src/upstream.rs`.
 
 Lizenz: MIT. Die Unlock-Module selbst stehen unter GPL-2.0 und sind nicht enthalten.

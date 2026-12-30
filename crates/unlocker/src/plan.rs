@@ -284,6 +284,45 @@ pub fn plan(report: &Report, request: &PlanRequest) -> Result<Plan, PlanError> {
     Ok(plan)
 }
 
+/// The checks for an unlock that was set up, whatever the scan says about it.
+/// [`plan`] has the same ones, but refuses when there is nothing left to do.
+pub fn verify_steps(report: &Report, target: &PlanTarget) -> Result<Vec<Step>, PlanError> {
+    let refuse = |availability: &Availability| match availability {
+        Availability::No { reason } => Err(PlanError::NotAvailable { reason: *reason }),
+        _ => Ok(()),
+    };
+    match target {
+        PlanTarget::Unlock { pci, id } => {
+            let card = report.card(pci).ok_or(PlanError::UnknownCard)?;
+            let unlock = card.unlock(*id).ok_or(PlanError::UnknownUnlock)?;
+            refuse(&unlock.availability)?;
+            if let Some(unlocker) = Unlocker::from_id(*id) {
+                Ok(Module { report, unlocker }.checks(card, true))
+            } else if *id == UnlockId::ResizableBar {
+                bar_checks(card)
+            } else {
+                Ok(vec![by_hand(StepKind::ScanAgain)])
+            }
+        }
+        PlanTarget::P2p { a, b } => {
+            let pair = report.pair(a, b).ok_or(PlanError::UnknownPair)?;
+            let route = |id| pair.routes.iter().find(|r| r.id == id);
+            if route(P2pRouteId::Nvdriver).is_some_and(|r| r.availability.is_yes()) {
+                return Ok(nvdriver_p2p_checks());
+            }
+            let route = route(P2pRouteId::PatchedOpenModules).ok_or(PlanError::UnknownUnlock)?;
+            refuse(&route.availability)?;
+            p2p_checks(pair, true)
+        }
+    }
+}
+
+fn nvdriver_p2p_checks() -> Vec<Step> {
+    [StepKind::ScanAgain, StepKind::CheckP2pData]
+        .map(by_hand)
+        .to_vec()
+}
+
 /// Plans for gpu_unlock and turing_unlock.
 struct Module<'a> {
     report: &'a Report,
@@ -399,7 +438,15 @@ impl Module<'_> {
                 plan.undo.push(by_hand(StepKind::PowerOffFully));
             }
             Action::Disable { remove_packages } => {
+                // DKMS sources count as well: they build the module again.
+                let installed = built
+                    || card
+                        .unlock(self.unlocker.id())
+                        .is_some_and(|u| u.state == State::InstalledNotRequested);
                 if !self.named_anywhere(self.unlocker, card) {
+                    if remove_packages && installed {
+                        return self.uninstall(plan, card);
+                    }
                     return Err(PlanError::NothingToDo);
                 }
                 targets.retain(|t| *t != card.pci);
@@ -408,7 +455,7 @@ impl Module<'_> {
                 } else {
                     plan.steps.extend(self.set(&targets));
                 }
-                if remove_packages && targets.is_empty() && built {
+                if remove_packages && targets.is_empty() && installed {
                     plan.steps.extend(self.remove_packages());
                 }
                 plan.steps.push(reboot());
@@ -430,6 +477,29 @@ impl Module<'_> {
         }
         plan.targets = targets;
         plan.upstream = Some(upstream);
+        Ok(())
+    }
+
+    /// For a module that is installed and that no setting asks for, as after a
+    /// finished trial. There is no way back other than a new setup.
+    fn uninstall(&self, plan: &mut Plan, card: &Card) -> Result<(), PlanError> {
+        let wanted = self.settings().any(|s| match targets::parse(&s.value) {
+            Targets::None => false,
+            Targets::All => true,
+            Targets::List { valid, .. } => !valid.is_empty(),
+        });
+        let remove = self.remove_packages().filter(|_| !wanted);
+        let Some(remove) = remove else {
+            return Err(PlanError::NothingToDo);
+        };
+        // What is left names no card, but would stay as an unknown option.
+        if self.settings().next().is_some() {
+            plan.steps.extend(self.clear());
+        }
+        plan.steps.push(remove);
+        plan.steps.push(reboot());
+        plan.verify = self.checks(card, false);
+        plan.upstream = Some(self.unlocker.upstream());
         Ok(())
     }
 
@@ -686,6 +756,13 @@ fn bar_check(pci: &str) -> Step {
     run(kind, Privilege::User, &["cat", &file])
 }
 
+fn bar_checks(card: &Card) -> Result<Vec<Step>, PlanError> {
+    // The address comes from the scan, which only lets normalized ones through,
+    // but a report may also have been loaded from a file.
+    let pci = normalize_pci(&card.pci).ok_or(PlanError::UnknownCard)?;
+    Ok(vec![bar_check(&pci), by_hand(StepKind::ScanAgain)])
+}
+
 fn resizable_bar(plan: &mut Plan, card: &Card, unlock: &Unlock) -> Result<(), PlanError> {
     let on = unlock.state == State::Reported;
     let enable = by_hand(StepKind::EnableBarInFirmware).reboots();
@@ -699,12 +776,9 @@ fn resizable_bar(plan: &mut Plan, card: &Card, unlock: &Unlock) -> Result<(), Pl
     } else {
         (disable, enable)
     };
-    plan.links.push(BAR_TOOL_URL.into());
+    plan.links.extend([BAR_URL.into(), BAR_TOOL_URL.into()]);
     plan.steps.push(step);
-    // The address comes from the scan, which only lets normalized ones through,
-    // but a report may also have been loaded from a file.
-    let pci = normalize_pci(&card.pci).ok_or(PlanError::UnknownCard)?;
-    plan.verify = vec![bar_check(&pci), by_hand(StepKind::ScanAgain)];
+    plan.verify = bar_checks(card)?;
     plan.undo.push(back);
     Ok(())
 }
@@ -720,6 +794,25 @@ fn nvdriver(plan: &mut Plan) {
     plan.undo.push(docs);
 }
 
+fn p2p_checks(pair: &Pair, enabled: bool) -> Result<Vec<Step>, PlanError> {
+    let user = Privilege::User;
+    let mut steps = vec![run(StepKind::CheckAllCards, user, &["nvidia-smi", "-L"])];
+    if enabled {
+        for pci in [&pair.a, &pair.b] {
+            let pci = normalize_pci(pci).ok_or(PlanError::UnknownCard)?;
+            steps.push(bar_check(&pci));
+        }
+    }
+    for access in ["r", "w"] {
+        let argv = ["nvidia-smi", "topo", "-p2p", access];
+        steps.push(run(StepKind::CheckP2pMatrix, user, &argv));
+    }
+    if enabled {
+        steps.push(by_hand(StepKind::CheckP2pData));
+    }
+    Ok(steps)
+}
+
 fn p2p(plan: &mut Plan, pair: &Pair) -> Result<(), PlanError> {
     let route = |id| pair.routes.iter().find(|r| r.id == id);
     let enable = matches!(plan.request.action, Action::Enable { .. });
@@ -727,7 +820,7 @@ fn p2p(plan: &mut Plan, pair: &Pair) -> Result<(), PlanError> {
         plan.cautions = route.cautions.clone();
         plan.hurdles = route.hurdles.clone();
         nvdriver(plan);
-        plan.verify.push(by_hand(StepKind::CheckP2pData));
+        plan.verify = nvdriver_p2p_checks();
         return Ok(());
     }
     let route = route(P2pRouteId::PatchedOpenModules).ok_or(PlanError::UnknownUnlock)?;
@@ -788,25 +881,8 @@ fn p2p(plan: &mut Plan, pair: &Pair) -> Result<(), PlanError> {
     }
     back.push(reboot());
 
-    let all = run(
-        StepKind::CheckAllCards,
-        Privilege::User,
-        &["nvidia-smi", "-L"],
-    );
-    plan.verify.push(all);
+    plan.verify = p2p_checks(pair, enable)?;
     if enable {
-        for pci in [&pair.a, &pair.b] {
-            let pci = normalize_pci(pci).ok_or(PlanError::UnknownCard)?;
-            plan.verify.push(bar_check(&pci));
-        }
-    }
-    for access in ["r", "w"] {
-        let argv = ["nvidia-smi", "topo", "-p2p", access];
-        let step = run(StepKind::CheckP2pMatrix, Privilege::User, &argv);
-        plan.verify.push(step);
-    }
-    if enable {
-        plan.verify.push(by_hand(StepKind::CheckP2pData));
         (plan.steps, plan.undo) = (forward, back);
     } else {
         (plan.steps, plan.undo) = (back, forward);

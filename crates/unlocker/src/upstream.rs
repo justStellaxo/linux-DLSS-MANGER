@@ -75,6 +75,10 @@ pub const P2P_DRIVER_VERSION: &str = "620.85.02";
 pub const P2P_URL: &str = "https://github.com/aikitoria/open-gpu-kernel-modules/tree/620.85.02-p2p";
 pub const P2P_GUIDE_URL: &str =
     "https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus";
+/// How Resizable BAR is switched on in the firmware, and which cards need a new
+/// video BIOS for it.
+pub const BAR_URL: &str =
+    "https://www.nvidia.com/en-us/geforce/news/geforce-rtx-30-series-resizable-bar-support/";
 pub const BAR_TOOL_URL: &str = "https://github.com/noon-at-cgn/geforce-bar1-resize";
 pub const NVDRIVER_URL: &str = "https://github.com/nvdriver/nvdriver";
 pub const NVDRIVER_INSTALL_URL: &str =

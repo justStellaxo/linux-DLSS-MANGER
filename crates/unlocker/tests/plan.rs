@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use gpu_unlocker::text::Lang;
+use gpu_unlocker::text::{Lang, Text};
 use gpu_unlocker::upstream::Proof;
 use gpu_unlocker::*;
 use std::path::Path;
@@ -590,4 +590,97 @@ fn removing_packages_can_be_repeated() {
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.ends_with("gpu-unlock-dkms gpu-unlock-firmware\n"));
     }
+}
+
+/// The boot after a trial: installed, but nothing asks for it.
+#[test]
+fn packages_can_go_after_a_finished_trial() {
+    let remove = Action::Disable {
+        remove_packages: true,
+    };
+    let m = Machine::example();
+    let get = |m: &Machine, action, pci| plan(&m.scan(), &request(action, pci));
+    assert_eq!(get(&m, remove, AMPERE), Err(PlanError::NothingToDo));
+    // DKMS sources without a module for this kernel are enough.
+    m.dir("usr/src/gpu-unlock-2.0.0");
+    let off = get(&m, remove, AMPERE).unwrap();
+    assert_eq!(
+        lines(&off.steps),
+        [
+            "dpkg --remove gpu-unlock-dkms gpu-unlock-firmware",
+            "systemctl reboot"
+        ]
+    );
+    assert!(off.undo.is_empty() && off.targets.is_empty());
+    check_syntax(&off);
+    assert_eq!(get(&m, DISABLE, AMPERE), Err(PlanError::NothingToDo));
+
+    // An entry without effect goes as well.
+    m.write(&OWN[1..], "X=\"gpu_unlock.targets=05:00.0\"");
+    let off = get(&m, remove, AMPERE).unwrap();
+    assert_eq!(lines(&off.steps)[0], format!("rm -f {OWN}"));
+
+    // Another card still needs the packages.
+    m.card("0000:04:00.0", 0x2204, "nvidia");
+    m.write(&OWN[1..], "X=\"gpu_unlock.targets=0000:04:00.0\"");
+    assert_eq!(get(&m, remove, AMPERE), Err(PlanError::NothingToDo));
+
+    m.remove(&OWN[1..]);
+    m.write("etc/os-release", "ID=void\n");
+    assert_eq!(get(&m, remove, AMPERE), Err(PlanError::NothingToDo));
+}
+
+#[test]
+fn checks_do_not_depend_on_the_state() {
+    let m = Machine::example();
+    let target = request(ENABLE, AMPERE).target;
+    let before = enable(&m, AMPERE).verify;
+    assert_eq!(verify_steps(&m.scan(), &target).unwrap(), before);
+    m.load("gpu_unlock", AMPERE);
+    m.write(&OWN[1..], "X=\"gpu_unlock.targets=0000:03:00.0\"");
+    let report = m.scan();
+    assert_eq!(
+        plan(&report, &request(ENABLE, AMPERE)),
+        Err(PlanError::NothingToDo)
+    );
+    assert_eq!(verify_steps(&report, &target).unwrap(), before);
+    let script = render_steps(&before, Phase::Verify, Lang::De);
+    assert!(script.starts_with("#!/bin/sh\n# Nach dem Neustart prüfen\n"));
+    assert!(script.contains("noch nie ausprobiert") && script.contains("set -eu"));
+
+    let pair = PlanTarget::P2p {
+        a: BLACKWELL_1.into(),
+        b: BLACKWELL_2.into(),
+    };
+    let steps = verify_steps(&report, &pair).unwrap();
+    let texts: Vec<_> = steps.iter().map(|s| s.text(Lang::De)).collect();
+    assert!(texts.iter().any(|t| t.contains("Lesezugriffe")));
+    assert!(texts.iter().any(|t| t.contains("Schreibzugriffe")));
+    let bar = PlanTarget::Unlock {
+        pci: BLACKWELL_1.into(),
+        id: UnlockId::ResizableBar,
+    };
+    assert_eq!(verify_steps(&report, &bar).unwrap().len(), 2);
+    assert_eq!(
+        verify_steps(&report, &request(ENABLE, BLACKWELL_1).target),
+        Err(PlanError::NotAvailable {
+            reason: NoReason::GenerationUnsupported
+        })
+    );
+}
+
+#[test]
+fn single_command_is_the_line_of_the_script() {
+    let plan = enable(&Machine::example(), AMPERE);
+    let script = render_script(&plan, Phase::Apply, Lang::De);
+    let mut commands = 0;
+    for step in plan.steps.iter().filter(|s| !s.reboot) {
+        let line = render_command(step).unwrap();
+        assert!(script.contains(&format!("\n{line}\n")), "{line}");
+        commands += 1;
+    }
+    assert!(commands > 5);
+    let reboot = plan.steps.last().unwrap();
+    assert_eq!(render_command(reboot).unwrap(), "sudo systemctl reboot");
+    assert_eq!(render_command(plan.verify.last().unwrap()), None);
 }

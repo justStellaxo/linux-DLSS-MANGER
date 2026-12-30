@@ -3,7 +3,7 @@
 
 use crate::measure::Rejection;
 use crate::pci::Generation;
-use crate::plan::{PlanError, StepKind};
+use crate::plan::{PlanError, Step, StepKind};
 use crate::report::*;
 use crate::script::Phase;
 use crate::upstream::Proof;
@@ -30,8 +30,22 @@ macro_rules! say {
     };
 }
 
-fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+/// Whole MiB below 1 GiB, otherwise GiB with one decimal.
+pub fn format_bytes(bytes: u64, lang: Lang) -> String {
+    let mib = bytes as f64 / (1u64 << 20) as f64;
+    if mib < 1024. {
+        format!("{mib:.0} MiB")
+    } else {
+        format!("{} GiB", decimal(mib / 1024., 1, lang))
+    }
+}
+
+fn decimal(value: f64, places: usize, lang: Lang) -> String {
+    let text = format!("{value:.places$}");
+    match lang {
+        Lang::De => text.replace('.', ","),
+        Lang::En => text,
+    }
 }
 
 impl Text for Generation {
@@ -245,15 +259,15 @@ impl Text for State {
             ),
             Self::Reported => say!(
                 lang,
-                "aktiv (von Kernel oder Treiber gemeldet)",
-                "active (reported by kernel or driver)"
+                "von Kernel oder Treiber gemeldet, Wirkung nicht gemessen",
+                "reported by kernel or driver, effect not measured"
             ),
             Self::Measured { ratio, rate } => {
-                let rate = rate.text(lang);
+                let (rate, ratio) = (rate.text(lang), decimal(*ratio, 2, lang));
                 say!(
                     lang,
-                    "gemessen: {rate} (Verhältnis {ratio:.2}, Grenzwerte nicht kalibriert)",
-                    "measured: {rate} (ratio {ratio:.2}, thresholds not calibrated)"
+                    "gemessen: {rate} (Verhältnis {ratio}, Grenzwerte nicht kalibriert)",
+                    "measured: {rate} (ratio {ratio}, thresholds not calibrated)"
                 )
             }
             Self::Failed { errno: None } => say!(lang, "fehlgeschlagen", "failed"),
@@ -276,6 +290,105 @@ impl Text for State {
                 let why = reason.text(lang);
                 say!(lang, "unbekannt: {why}", "unknown: {why}")
             }
+        }
+    }
+}
+
+impl Unlock {
+    /// Like the text of the state. For Resizable BAR it says what the kernel
+    /// sees, because there the size of the window is the effect itself.
+    pub fn state_text(&self, lang: Lang) -> String {
+        match (self.id, &self.state) {
+            (UnlockId::ResizableBar, State::Reported) => say!(
+                lang,
+                "eingeschaltet, das Speicherfenster ist mindestens so groß wie der Grafikspeicher",
+                "switched on, the memory window is at least as large as the video memory"
+            ),
+            (UnlockId::ResizableBar, State::NotPresent) => say!(
+                lang,
+                "nicht eingeschaltet, das Speicherfenster ist kleiner als der Grafikspeicher",
+                "not switched on, the memory window is smaller than the video memory"
+            ),
+            (_, state) => state.text(lang),
+        }
+    }
+}
+
+impl Text for DriverKind {
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            Self::NvidiaOpen => say!(
+                lang,
+                "NVIDIA, offene Kernelmodule",
+                "NVIDIA, open kernel modules"
+            ),
+            Self::NvidiaProprietary => say!(
+                lang,
+                "NVIDIA, proprietäre Kernelmodule",
+                "NVIDIA, proprietary kernel modules"
+            ),
+            Self::NvidiaUnknown => say!(
+                lang,
+                "NVIDIA, Bauart nicht erkennbar",
+                "NVIDIA, unknown flavour"
+            ),
+            Self::Nvdriver => say!(
+                lang,
+                "nvdriver (Community-Treiber)",
+                "nvdriver (community driver)"
+            ),
+            Self::Nouveau => "Nouveau".into(),
+            Self::Nova => "Nova".into(),
+            Self::Vfio => say!(
+                lang,
+                "vfio-pci (für eine virtuelle Maschine reserviert)",
+                "vfio-pci (reserved for a virtual machine)"
+            ),
+            Self::Amdgpu => "amdgpu".into(),
+            Self::Xe => "xe".into(),
+            Self::I915 => "i915".into(),
+            Self::Other { name } => name.clone(),
+            Self::None => say!(lang, "kein Treiber gebunden", "no driver bound"),
+        }
+    }
+}
+
+impl Text for SecureBoot {
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            Self::On => say!(lang, "an", "on"),
+            Self::Off => say!(lang, "aus", "off"),
+            Self::NoUefi => say!(
+                lang,
+                "nicht vorhanden, Start ohne UEFI",
+                "not present, booted without UEFI"
+            ),
+            Self::Unknown => say!(lang, "nicht feststellbar", "could not be determined"),
+        }
+    }
+}
+
+impl Text for Iommu {
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            Self::Off => say!(lang, "aus", "off"),
+            Self::Passthrough => say!(
+                lang,
+                "an, ohne Übersetzung (iommu=pt)",
+                "on, without translation (iommu=pt)"
+            ),
+            Self::Translated => say!(lang, "an, übersetzt Adressen", "on, translates addresses"),
+            Self::Unknown => say!(lang, "nicht feststellbar", "could not be determined"),
+        }
+    }
+}
+
+impl Text for LogAccess {
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            Self::Readable => say!(lang, "lesbar", "readable"),
+            Self::NoPermission => say!(lang, "keine Leseberechtigung", "no permission to read"),
+            Self::NotAvailable => say!(lang, "nicht verfügbar", "not available"),
         }
     }
 }
@@ -303,11 +416,14 @@ impl Text for P2pState {
                 )
             }
             Self::OfferedUnverified => say!(lang, "angeboten, ungeprüft", "offered, unverified"),
-            Self::Verified { gb_per_s } => say!(
-                lang,
-                "Daten geprüft, {gb_per_s:.1} GB/s",
-                "data verified, {gb_per_s:.1} GB/s"
-            ),
+            Self::Verified { gb_per_s } => {
+                let speed = decimal(*gb_per_s, 1, lang);
+                say!(
+                    lang,
+                    "Daten geprüft, {speed} GB/s",
+                    "data verified, {speed} GB/s"
+                )
+            }
             Self::DataMismatch => say!(
                 lang,
                 "Daten kommen falsch an, nicht benutzen",
@@ -447,7 +563,7 @@ impl Text for Hurdle {
                 bar1_bytes,
                 vram_bytes,
             } => {
-                let (bar, vram) = (gib(*bar1_bytes), gib(*vram_bytes));
+                let [bar, vram] = [bar1_bytes, vram_bytes].map(|bytes| format_bytes(*bytes, lang));
                 say!(
                     lang,
                     "{pci}: Das Speicherfenster BAR1 ist mit {bar} kleiner als der Grafikspeicher mit {vram}.",
@@ -815,6 +931,26 @@ impl Text for StepKind {
                 "Der Anleitung des Projekts folgen: {url}",
                 "Follow the project's documentation: {url}"
             ),
+        }
+    }
+}
+
+/// The text of the kind, and what the command adds to it.
+impl Text for Step {
+    fn text(&self, lang: Lang) -> String {
+        let last = self.command.as_ref().and_then(|c| c.argv.last());
+        match (&self.kind, last.map(String::as_str)) {
+            (StepKind::CheckP2pMatrix, Some("r")) => say!(
+                lang,
+                "P2P-Tabelle des Treibers für Lesezugriffe ansehen. OK heißt nur angeboten",
+                "Look at the driver's P2P table for read access. OK only means offered"
+            ),
+            (StepKind::CheckP2pMatrix, Some("w")) => say!(
+                lang,
+                "P2P-Tabelle des Treibers für Schreibzugriffe ansehen. OK heißt nur angeboten",
+                "Look at the driver's P2P table for write access. OK only means offered"
+            ),
+            (kind, _) => kind.text(lang),
         }
     }
 }

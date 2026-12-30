@@ -61,70 +61,160 @@ impl Manager {
                 ui.label("Dateivorgang läuft …");
             });
         }
-        ui.add_enabled_ui(!self.versions.busy,|ui|{
-            card(ui,|ui|{
-                ui.heading("Quelle");
-                ui.horizontal_wrapped(|ui|{
-                    if ui.button("NVIDIA-Versionen abrufen").clicked(){
-                        self.task(ui,|root|{let tags=catalog::releases()?;storage::save(&root.join("releases.json"),&tags)?;Ok(format!("{} Releases gefunden",tags.len()))})
-                    }
-                    if ui.button("Lokale DLL oder ZIP importieren").clicked()&&let Some(path)=rfd::FileDialog::new().add_filter("DLSS",&["dll","zip"]).pick_file(){
-                        self.task(ui,move|root|catalog::import(root,&path))
+        ui.add_enabled_ui(!self.versions.busy, |ui| self.version_selection(ui));
+    }
+    fn version_selection(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            ui.heading("Quelle");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("NVIDIA-Versionen abrufen").clicked() {
+                    self.task(ui, |root| {
+                        let tags = catalog::releases()?;
+                        storage::save(&root.join("releases.json"), &tags)?;
+                        Ok(format!("{} Releases gefunden", tags.len()))
+                    })
+                }
+                if ui.button("Lokale DLL oder ZIP importieren").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("DLSS", &["dll", "zip"])
+                        .pick_file()
+                {
+                    self.task(ui, move |root| catalog::import(root, &path))
+                }
+            });
+            ui.weak("Nur vertrauenswürdige lokale Dateien verwenden. SHA-256 erkennt spätere Änderungen. Die Signatur wird nicht geprüft.");
+            if !self.versions.tags.is_empty() {
+                let v = &mut self.versions;
+                if v.tag.is_empty() {
+                    v.tag = v.tags[0].clone()
+                }
+                let mut request = None;
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("release")
+                        .selected_text(&v.tag)
+                        .show_ui(ui, |ui| {
+                            for tag in &v.tags {
+                                ui.selectable_value(&mut v.tag, tag.clone(), tag);
+                            }
+                        });
+                    for (k, name) in ["SR laden", "RR laden", "FG laden"].iter().enumerate() {
+                        if ui.button(*name).clicked() {
+                            request = Some((k, v.tag.clone()))
+                        }
                     }
                 });
-                ui.weak("Nur vertrauenswürdige lokale Dateien verwenden. SHA-256 erkennt spätere Änderungen. Die Signatur wird nicht geprüft.");
-                if !self.versions.tags.is_empty(){
-                    let v=&mut self.versions;
-                    if v.tag.is_empty(){v.tag=v.tags[0].clone()}
-                    let mut request=None;
-                    ui.horizontal_wrapped(|ui|{
-                        egui::ComboBox::from_id_salt("release").selected_text(&v.tag).show_ui(ui,|ui|{
-                            for tag in &v.tags{ui.selectable_value(&mut v.tag,tag.clone(),tag);}
-                        });
-                        for (k,name) in ["SR laden","RR laden","FG laden"].iter().enumerate(){if ui.button(*name).clicked(){request=Some((k,v.tag.clone()))}}
-                    });
-                    if let Some((k,tag))=request{self.task(ui,move|data|catalog::download(data,&tag,k))}
+                if let Some((k, tag)) = request {
+                    self.task(ui, move |data| catalog::download(data, &tag, k))
                 }
-                ui.collapsing(format!("Lokaler Katalog · {} Dateien",self.versions.all.len()),|ui|{
-                    for item in &self.versions.all{
-                        ui.label(format!("{}   {}    ·    {}",LABELS[item.kind],item.version,item.source));
+            }
+            ui.collapsing(
+                format!("Lokaler Katalog · {} Dateien", self.versions.all.len()),
+                |ui| {
+                    for item in &self.versions.all {
+                        ui.label(format!(
+                            "{}   {}    ·    {}",
+                            LABELS[item.kind], item.version, item.source
+                        ));
                         ui.monospace(&item.sha);
                     }
-                });
-            });
-            let Some(game)=self.game.clone() else{if ui.link("Zuerst ein Spiel auswählen").clicked(){self.page=1}return};
-            let Some(inv)=&self.inventory else{ui.spinner();return};
-            let v=&mut self.versions;
-            if v.installed.is_empty(){ui.label("Keine austauschbaren Dateien im Spiel gefunden.");return}
-            let mut changes=Vec::new();
-            for (p,item) in &v.installed{
-                ui.push_id(p,|ui|card(ui,|ui|{
-                    ui.strong(p.strip_prefix(&game.root).unwrap_or(p).display().to_string());
-                    let before=match item{Ok(i)=>i,Err(e)=>{ui.colored_label(Color32::LIGHT_RED,e);return}};
-                    let pick=v.picks.entry(p.clone()).or_default();
-                    let previous=pick.clone();
-                    ui.label(format!("{}    ·    installiert {}",LABELS[before.kind],before.version)).on_hover_text(&before.sha);
-                    let candidates:Vec<_>=v.all.iter().filter(|i|i.kind==before.kind&&i.sha!=before.sha).collect();
-                    let caption=|i:&Item|format!("{} · {} · {}",i.version,i.source,&i.sha[..8]);
-                    let current=candidates.iter().find(|i|i.sha==*pick).map(|i|caption(i)).unwrap_or_else(||"Unverändert".to_string());
-                    egui::ComboBox::from_id_salt("replacement").width(300.).selected_text(current).show_ui(ui,|ui|{
-                        ui.selectable_value(pick,String::new(),"Unverändert");
-                        for i in &candidates{ui.selectable_value(pick,i.sha.clone(),caption(i));}
-                    });
-                    if previous!=*pick{v.ack=false}
-                    if let Some(after)=candidates.into_iter().find(|i|i.sha==*pick){
-                        changes.push(Change{path:p.clone(),before:before.clone(),after:after.clone()});
-                    }
-                }));
-            }
-            if inv.incomplete||!inv.protected.is_empty(){ui.colored_label(Color32::LIGHT_RED,"Schutzmerkmale oder unvollständiger Scan. Wechsel gesperrt.");return}
-            if !changes.is_empty(){
-                ui.checkbox(&mut v.ack,"Spiel beendet, Offline-Titel ohne Anti-Cheat, Quelle geprüft");
-                if ui.add_enabled(v.ack,egui::Button::new(format!("{} Dateien sichern und wechseln",changes.len()))).clicked(){
-                    self.task(ui,move|data|swap::apply(data,&game.root,&changes));
-                }
-            }
+                },
+            );
         });
+        let Some(game) = self.game.clone() else {
+            if ui.link("Zuerst ein Spiel auswählen").clicked() {
+                self.page = 1
+            }
+            return;
+        };
+        let Some(inv) = &self.inventory else {
+            ui.spinner();
+            return;
+        };
+        let v = &mut self.versions;
+        if v.installed.is_empty() {
+            ui.label("Keine austauschbaren Dateien im Spiel gefunden.");
+            return;
+        }
+        let mut changes = Vec::new();
+        for (p, item) in &v.installed {
+            ui.push_id(p, |ui| {
+                card(ui, |ui| {
+                    ui.strong(
+                        p.strip_prefix(&game.root)
+                            .unwrap_or(p)
+                            .display()
+                            .to_string(),
+                    );
+                    let before = match item {
+                        Ok(i) => i,
+                        Err(e) => {
+                            ui.colored_label(Color32::LIGHT_RED, e);
+                            return;
+                        }
+                    };
+                    let pick = v.picks.entry(p.clone()).or_default();
+                    let previous = pick.clone();
+                    ui.label(format!(
+                        "{}    ·    installiert {}",
+                        LABELS[before.kind], before.version
+                    ))
+                    .on_hover_text(&before.sha);
+                    let candidates: Vec<_> =
+                        v.all.iter().filter(|i| i.kind == before.kind).collect();
+                    let caption =
+                        |i: &Item| format!("{} · {} · {}", i.version, i.source, &i.sha[..8]);
+                    let current = candidates
+                        .iter()
+                        .find(|i| i.sha == *pick)
+                        .map(|i| caption(i))
+                        .unwrap_or_else(|| "Unverändert".to_string());
+                    egui::ComboBox::from_id_salt("replacement")
+                        .width(300.)
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(pick, String::new(), "Unverändert");
+                            for i in &candidates {
+                                ui.selectable_value(pick, i.sha.clone(), caption(i));
+                            }
+                        });
+                    if previous != *pick {
+                        v.ack = false
+                    }
+                    if let Some(after) = candidates
+                        .into_iter()
+                        .find(|i| i.sha == *pick && i.sha != before.sha)
+                    {
+                        changes.push(Change {
+                            path: p.clone(),
+                            before: before.clone(),
+                            after: after.clone(),
+                        });
+                    }
+                })
+            });
+        }
+        if inv.incomplete || !inv.protected.is_empty() {
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                "Schutzmerkmale oder unvollständiger Scan. Wechsel gesperrt.",
+            );
+            return;
+        }
+        if !changes.is_empty() {
+            ui.checkbox(
+                &mut v.ack,
+                "Spiel beendet, Offline-Titel ohne Anti-Cheat, Quelle geprüft",
+            );
+            if ui
+                .add_enabled(
+                    v.ack,
+                    egui::Button::new(format!("{} Dateien sichern und wechseln", changes.len())),
+                )
+                .clicked()
+            {
+                self.task(ui, move |data| swap::apply(data, &game.root, &changes));
+            }
+        }
     }
     pub(super) fn backups_page(&mut self, ui: &mut Ui) {
         let list = swap::snapshots(&self.root);
@@ -162,5 +252,25 @@ impl Manager {
                 }
             });
         }
+    }
+}
+impl Versions {
+    pub fn pinned(&self) -> BTreeMap<PathBuf, String> {
+        self.picks
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(p, v)| (p.clone(), v.clone()))
+            .collect()
+    }
+    pub fn set_picks(&mut self, p: BTreeMap<PathBuf, String>) {
+        self.picks = p;
+        self.ack = false
+    }
+    pub fn matches(&self) -> bool {
+        self.pinned().iter().all(|(p, sha)| {
+            self.installed
+                .iter()
+                .any(|(path, i)| path == p && i.as_ref().is_ok_and(|i| i.sha == *sha))
+        })
     }
 }

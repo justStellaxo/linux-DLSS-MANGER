@@ -1,3 +1,4 @@
+mod profiles;
 mod versions;
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::path::PathBuf;
@@ -30,6 +31,7 @@ const PAGES: [&str; 7] = [
 ];
 const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
+    editor: profiles::Editor,
     versions: versions::Versions,
     root: PathBuf,
     tx: Sender<Event>,
@@ -51,6 +53,7 @@ impl Manager {
         let (tx, rx) = mpsc::channel();
         let manual = storage::load(&root.join("folders.json")).unwrap_or_default();
         Self {
+            editor: Default::default(),
             versions: versions::Versions::new(&root),
             root,
             tx,
@@ -163,6 +166,7 @@ impl Manager {
                         match self.page {
                             0 => self.overview(ui),
                             1 => self.library_page(ui),
+                            3 => self.profile_page(ui),
                             2 => self.catalog_page(ui),
                             6 => self.backups_page(ui),
                             5 => self.system_page(ui),
@@ -228,9 +232,15 @@ impl Manager {
     fn select(&mut self, ui: &Ui, game: Game) {
         self.inventory = None;
         let dir = game.root.clone();
-        self.versions.reset();
-        self.game = Some(game);
         self.message.clear();
+        if self.game.as_ref().is_none_or(|g| g.root != dir) {
+            self.versions.reset();
+            if let Err(e) = self.editor.load(&self.root, &game) {
+                self.message = e.to_string()
+            }
+            self.versions.set_picks(self.editor.draft.dlls.clone());
+        }
+        self.game = Some(game);
         self.work(ui, move || {
             let inv = library::inventory(&dir);
             let inspected = inv
@@ -490,5 +500,23 @@ impl Manager {
         ui.weak(
             "Ein installiertes Werkzeug oder ein Parameter belegt keine aktive Funktion im Spiel.",
         );
+    }
+}
+#[test]
+fn populated_views_and_profile_storage() {
+    let t = tempfile::tempdir().unwrap();
+    let mut m = Manager::new(t.path().into());
+    let game = Game::folder(t.path().join("game"));
+    m.editor.load(t.path(), &game).unwrap();
+    m.game = Some(game.clone());
+    m.inventory = Some(Inventory::default());
+    m.system = Some(System::default());
+    m.games = vec![game];
+    let ctx = egui::Context::default();
+    for page in 0..PAGES.len() {
+        m.page = page;
+        let mut output = ctx.run_ui(Default::default(), |ui| m.draw(ui));
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
     }
 }

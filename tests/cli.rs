@@ -123,6 +123,15 @@ fn starters_name_the_games_from_steam_and_the_profiles() {
     let (steam, profiles) = text.split_once("Gespeicherte Profile").unwrap();
     assert!(steam.contains("\n  Eins\n"), "{text}");
     assert!(profiles.contains("  Zwei · /spiele/Zwei"), "{text}");
+    // What was allowed for a Steam in a Flatpak would stay behind.
+    assert!(!text.contains("flatpak"));
+    m.write(
+        "data/flatpak/overrides/com.valvesoftware.Steam",
+        "[Context]\nfilesystems=/x/dlss-manager:ro;/mnt/spiele;!/y/dlss-manager;\n",
+    );
+    let line =
+        "\n  flatpak override --user --nofilesystem='/x/dlss-manager' com.valvesoftware.Steam\n";
+    assert!(ask().contains(line), "{}", ask());
 }
 
 #[test]

@@ -53,7 +53,9 @@ impl Manager {
         };
         let name = self.editor.name.trim().to_owned();
         let (mut save, mut discard) = (false, false);
-        let answer = egui::Modal::new(egui::Id::unique("unsaved")).show(ui.ctx(), |ui| {
+        let window = egui::Modal::new(egui::Id::unique("unsaved"))
+            .frame(egui::Frame::popup(ui.style()).inner_margin(20));
+        let answer = window.show(ui.ctx(), |ui| {
             ui.set_max_width(520.);
             ui.spacing_mut().item_spacing.y = 12.;
             ui.heading("Änderungen nicht gespeichert");

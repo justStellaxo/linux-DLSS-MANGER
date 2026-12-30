@@ -19,7 +19,7 @@ Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstel
 
 Vor dem Entfernen drei Dinge erledigen, solange das Programm noch da ist:
 
-1. **Profilstarter aus Steam löschen.** Steht der Starter in den Startoptionen eines Spiels, startet das Spiel ohne DLSS Manager nicht mehr. Den Eintrag in Steam unter *Eigenschaften → Allgemein → Startoptionen* entfernen. Welche Spiele betroffen sind, zeigt `dlss-manager --starters`.
+1. **Profilstarter aus Steam löschen.** Steht der Starter in den Startoptionen eines Spiels, startet das Spiel ohne DLSS Manager nicht mehr. Den Eintrag in Steam unter *Eigenschaften → Allgemein → Startoptionen* entfernen. Welche Spiele betroffen sind, zeigt `dlss-manager --starters`. Bei Steam als Flatpak danach auch die Freigaben zurücknehmen, der Befehl steht in derselben Ausgabe.
 2. **Originale zurückholen.** Getauschte DLLs bleiben sonst im Spiel. Unter **Sicherungen** die Wechsel wiederherstellen. Welche Dateien noch getauscht sind, zeigt `dlss-manager --swapped`.
 3. **Unlocks zurücknehmen**, falls eingerichtet. Module im System entfernt die Deinstallation nicht. Der Weg steht auf der Seite [Unlocks](#unlocks).
 
@@ -178,10 +178,36 @@ Der Starter meldet Abweichungen als Desktop-Benachrichtigung, sofern `notify-sen
 | Früherer DLL-Wechsel unterbrochen | angehalten, unter **Sicherungen** abschließen |
 | Protokoll einer Sicherung für dieses Spiel nicht lesbar | angehalten, unter **Sicherungen** ansehen und freigeben |
 | Startoption unvollständig oder Spielprogramm nicht gefunden | angehalten |
+| Steam läuft als Flatpak und sieht den Datenordner nicht | angehalten, Freigaben prüfen |
 
-**Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Bei Steam als Flatpak liegt der Datenordner an anderer Stelle, der Starter findet dort keine Profile und meldet das. Außerdem muss die ausführbare Datei in der Sandbox sichtbar und lauffähig sein. Die statische Vorschau ist dort oft einfacher.
+**Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Für Steam als Flatpak braucht der Profilstarter zwei Freigaben, siehe [Steam als Flatpak](#steam-als-flatpak). Die statische Zeile kommt ohne sie aus.
 
 Bei anderen Launchern den kopierten Profilstarter als vorangestellten Befehl eintragen, in Lutris „Command prefix“, in Heroic „Wrapper command“. Der Direktstart eines ausgewählten Windows-Programms verwendet `umu-run` mit genau der Proton-Version und dem Prefix, die im Launcher eingestellt sind. Ist eines davon nicht bekannt, läuft das Spiel mit Wine, verwaltet Bottles den Prefix oder fehlt `umu-run`, bietet die App keinen Direktstart an und nennt den Grund. Ein anderes Proton könnte den Prefix sonst umbauen. Linux-Versionen eines Spiels lassen sich direkt starten. Launcher-spezifische Anmeldungen, Argumente und Stores sind über den eigentlichen Launcher zu starten. Eigene Shellbefehle übernimmt die App beim Import alter JSON-Profile nicht.
+
+### Steam als Flatpak
+
+Ein Flatpak läuft in einem abgeschotteten Bereich, dem Sandkasten. Steam sieht dort weder das Programm noch die Profile. Gehört ein Spiel zu diesem Steam, steht „Steam (Flatpak)“ neben seinem Namen, und die Seite **Profile** zeigt unter **Profilstarter in Steam**, welche Freigaben fehlen. Die App ändert keine Rechte, den Befehl führst du selbst aus.
+
+1. Steam ganz beenden.
+2. Den angezeigten Befehl kopieren und in einem Terminal ausführen. Bei einer Installation mit `install.sh` sieht er so aus, mit deinem Benutzernamen:
+
+   ```sh
+   flatpak override --user --filesystem='/home/NAME/.local/bin/dlss-manager:ro' --filesystem='/home/NAME/.local/share/dlss-manager' com.valvesoftware.Steam
+   ```
+
+   Er erlaubt nur zwei Dinge: das Programm zu lesen und den Datenordner zu lesen und zu beschreiben. Der Starter braucht das Schreibrecht für seinen Bericht, die Laufprotokolle und die Sperre gegen gleichzeitige DLL-Wechsel.
+3. Steam starten, dann den Profilstarter wie gewohnt in die Startoptionen eintragen.
+
+Zum Rückgängigmachen zuerst den Profilstarter aus den Startoptionen löschen. Dann denselben Befehl mit `--nofilesystem` statt `--filesystem` und ohne `:ro` ausführen. Die App zeigt ihn unter **Freigaben zurücknehmen**, und `dlss-manager --starters` nennt ihn ebenfalls.
+
+- Nicht den ganzen Benutzerordner freigeben. Steam als Flatpak startet mit den Freigaben `home` oder `host` nicht mehr.
+- Freigaben gelten erst nach einem Neustart von Steam. Auch nach einem Update des DLSS Managers Steam einmal neu starten, sonst läuft dort vermutlich weiter die alte Version.
+- Fehlt nur der Datenordner, hält der Starter das Spiel an und nennt den Grund. Fehlt das Programm, startet das Spiel ohne jede Meldung nicht.
+- Die App liest die eingetragenen Freigaben, die Rechte eines laufenden Steam und vergleicht, ob die C-Bibliothek (glibc) im Flatpak neu genug für den Starter ist. Ob er dort wirklich läuft, zeigt erst **Letzter Start über den Profilstarter**.
+- Gamescope, GameMode, MangoHud und Vulkan-Layer vom System sind im Sandkasten nicht nutzbar. Steam braucht sie dort als eigene Flatpak-Pakete. Die App kann das nicht prüfen. Fehlende Programme lässt der Starter weg und meldet das.
+- Ein laufendes Spiel erkennt die App auch dann, wenn seine Dateien im Sandkasten unter einem anderen Pfad liegen.
+
+**Nicht erprobt:** Die Schritte folgen den Handbüchern und dem Quelltext von [Flatpak](https://docs.flatpak.org/en/latest/flatpak-command-reference.html) und dem [Steam-Paket](https://github.com/flathub/com.valvesoftware.Steam). Mit einem echten Steam als Flatpak wurden sie noch nicht getestet. Für andere Launcher als Flatpak, etwa Heroic oder Lutris, gibt es keine Unterstützung.
 
 ## Startoptionen und Proton-Version
 
@@ -227,7 +253,7 @@ Video FG, lsfg-vk, Smooth Motion und TrueHDR sind Vulkan-Layer und hängen nicht
 
 ## Letzter Lauf
 
-Ein Profil fordert Einstellungen an. Ob sie angekommen sind, zeigen oft die Protokolle von DXVK-NVAPI und der Vulkan-Layer. Der Profilstarter legt sie für jeden Lauf in einem eigenen Ordner ab. **Spiele → Letzter Lauf** wertet sie aus und nennt Datum, Runner und Profil. Dazu das Spiel einmal mit aktivem Profil über den Profilstarter starten. Die feste Zeile aus **Startoptionen kopieren** zeichnet nichts auf.
+Ein Profil fordert Einstellungen an. Ob sie angekommen sind, zeigen oft die Protokolle von DXVK-NVAPI und der Vulkan-Layer. Der Profilstarter legt sie für jeden Lauf in einem eigenen Ordner ab. **Spiele → Letzter Lauf** wertet sie aus und nennt Datum, Runner und Profil. Dazu das Spiel einmal mit aktivem Profil über den Profilstarter starten. Die feste Zeile aus **Startoptionen kopieren** zeichnet nichts auf. Bei Steam als Flatpak liegen die Protokolle im selben Datenordner, sobald die [Freigaben](#steam-als-flatpak) eingetragen sind.
 
 | Anzeige | Bedeutung |
 |---|---|

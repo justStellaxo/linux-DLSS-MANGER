@@ -220,7 +220,11 @@ pub(super) fn launcher_card(
         if steam.added {
             continue;
         }
-        let fits = matches!(entry, None | Some(Entry::Set | Entry::Unknown(_)));
+        // Unknown permissions are no reason to doubt the start.
+        let hidden = side
+            .and_then(|s| s.sandbox.as_ref())
+            .is_some_and(|s| s.too_old.is_some() || s.access.is_some() && !s.shared());
+        let fits = !hidden && matches!(entry, None | Some(Entry::Set | Entry::Unknown(_)));
         let label = if fits {
             "In Steam starten"
         } else {
@@ -299,6 +303,7 @@ mod tests {
         };
         let text = shown(side(Entry::Set, old));
         assert!(text.contains("glibc 2.43") && !text.contains(command));
+        assert!(text.contains("Trotzdem in Steam starten"));
         let ready = flatpak::State {
             access: Some((Access::Read, Access::Write)),
             restart: true,
@@ -306,7 +311,7 @@ mod tests {
         };
         let text = shown(side(Entry::Set, ready));
         assert!(text.contains("Beide Freigaben sind eingetragen") && !text.contains(command));
-        assert!(text.contains("Steam läuft noch ohne sie"));
+        assert!(text.contains("Steam läuft noch ohne sie") && !text.contains("Trotzdem"));
     }
     #[test]
     fn asks_the_steam_that_has_the_game() {

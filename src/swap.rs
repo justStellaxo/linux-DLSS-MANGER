@@ -755,6 +755,7 @@ pub fn apply(_guard: &Guard, data: &Path, game: &Path, changes: &[Change]) -> Re
             Some(old)
         };
         let new = if after.is_empty() {
+            ensure!(native(p), "DLL-Typ oder Pfad stimmt nicht");
             None
         } else {
             let new = content(data, &history, change.after.kind, after)?;

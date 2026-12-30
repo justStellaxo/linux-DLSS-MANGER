@@ -153,7 +153,7 @@ impl Manager {
         if waiting > 0 {
             ui.colored_label(
                 Color32::YELLOW,
-                format!("Nicht bestätigte Herkunft bei {waiting} Dateien. Sie werden erst eingesetzt, wenn du sie unten im Katalog freigibst."),
+                format!("Nicht bestätigte Herkunft: {waiting}. Solche Dateien werden erst eingesetzt, wenn du sie unten im Katalog freigibst."),
             );
         }
         let mut accepted = None;

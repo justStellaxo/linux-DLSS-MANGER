@@ -230,6 +230,8 @@ impl Versions {
             && let Some(why) = self.problem(inv, &current)
         {
             ui.colored_label(Color32::YELLOW, why);
+        } else if kind != 0 && self.all.iter().any(|i| i.kind == kind && i.waiting()) {
+            ui.weak("Für diese Bibliothek wartet oben im Katalog eine Version auf deine Freigabe.");
         } else if offers.is_empty() {
             ui.weak("Noch keine passende Version im Katalog. Oben laden oder importieren.");
         } else if let Some(why) = blocked {
@@ -433,7 +435,7 @@ mod tests {
             .clear();
         let shown = settle(&mut app);
         for part in [
-            "Nicht bestätigte Herkunft bei 1 ",
+            "Nicht bestätigte Herkunft: 1.",
             "Nicht signiert",
             "Streamline · Spielordner",
             "Installiert 2.7.0.0 (Original)",

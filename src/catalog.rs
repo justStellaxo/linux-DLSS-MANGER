@@ -73,7 +73,9 @@ impl Item {
     }
     /// Origin not confirmed, and the user has not agreed yet.
     pub fn waiting(&self) -> bool {
-        !self.accepted && self.signature.as_ref().is_some_and(|s| !s.nvidia())
+        !self.accepted
+            && self.unusable().is_none()
+            && self.signature.as_ref().is_some_and(|s| !s.nvidia())
     }
     /// Why the file must not be put into a game.
     pub fn refusal(&self) -> Option<&'static str> {

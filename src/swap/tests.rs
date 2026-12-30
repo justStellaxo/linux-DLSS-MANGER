@@ -122,6 +122,9 @@ fn refuses_wrong_changed_or_protected_targets() {
     let mut wrong = t.changes[0].clone();
     wrong.after.kind = 0;
     assert!(t.apply(&[wrong]).is_err());
+    let mut gone = t.changes[0].clone();
+    gone.after.sha.clear();
+    assert!(t.apply(&[gone]).is_err());
     let twice = [t.changes[0].clone(), t.changes[0].clone()];
     assert!(t.apply(&twice).is_err());
     fs::create_dir(t.game.join("BattlEye")).unwrap();

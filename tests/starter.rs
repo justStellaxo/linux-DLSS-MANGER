@@ -13,6 +13,7 @@ fn starter_applies_profile_and_blocks_protected_game() {
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_dlss-manager"))
             .env("XDG_DATA_HOME", dir.path())
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .args(["--run", &id, "/usr/bin/printenv", "NV_VFG_VK_MULTIPLIER"])
             .output()
             .unwrap()
@@ -41,6 +42,7 @@ fn runner_keeps_unrelated_settings_and_arguments_literal() {
     let starter = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_dlss-manager"));
         cmd.env("XDG_DATA_HOME", dir.path())
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
             .env("VK_INSTANCE_LAYERS", "KEEP")
             .env("DXVK_NVAPI_DRS_SETTINGS", "EXISTING=1,NGX_DLSS_SR_MODE=4")
             .args(["--run", &id]);
@@ -80,6 +82,7 @@ fn changed_dll_blocks_start() {
     fs::write(data.join(format!("profiles/{id}.json")), book.to_string()).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_dlss-manager"))
         .env("XDG_DATA_HOME", dir.path())
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
         .args(["--run", &id, "/usr/bin/printf", "started"])
         .output()
         .unwrap();

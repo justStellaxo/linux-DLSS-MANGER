@@ -1,4 +1,4 @@
-use crate::{book::Book, catalog, library, storage};
+use crate::{catalog, storage};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -300,6 +300,11 @@ impl Plan {
             first.push(':');
             first.push_str(&old)
         }
+        if let Some(ours) = env.get_mut("WINEDLLOVERRIDES")
+            && let Ok(old) = std::env::var("WINEDLLOVERRIDES")
+        {
+            *ours = merge_overrides(&old, ours)
+        }
         if let Some(overrides) = env.get_mut("DXVK_NVAPI_DRS_SETTINGS") {
             let inherited = std::env::var("DXVK_NVAPI_DRS_SETTINGS").unwrap_or_default();
             let mut keys = Vec::new();
@@ -321,6 +326,32 @@ impl Plan {
         cmd.envs(env);
         Ok(cmd)
     }
+}
+/// Keeps inherited entries for other DLLs, such as `dinput8=n,b` of another mod.
+fn merge_overrides(inherited: &str, ours: &str) -> String {
+    let plain = |name: &str| {
+        let name = name.trim().to_ascii_lowercase();
+        name.strip_suffix(".dll").map(String::from).unwrap_or(name)
+    };
+    let names = |entry: &str| -> Vec<String> {
+        let list = entry.split('=').next().unwrap_or_default();
+        list.split(',').map(plain).collect()
+    };
+    let taken: Vec<_> = ours.split(';').flat_map(names).collect();
+    let mut merged = Vec::new();
+    for entry in inherited.split(';').filter(|e| !e.trim().is_empty()) {
+        let (list, mode) = entry.split_once('=').unwrap_or((entry, ""));
+        let left: Vec<_> = list
+            .split(',')
+            .filter(|n| !taken.contains(&plain(n)))
+            .map(str::trim)
+            .collect();
+        if !left.is_empty() {
+            merged.push(format!("{}={mode}", left.join(",")))
+        }
+    }
+    merged.push(ours.into());
+    merged.join(";")
 }
 impl Profile {
     pub fn preset(i: usize) -> Self {
@@ -605,41 +636,6 @@ impl Profile {
         Ok(p)
     }
 }
-pub fn launch(data: &Path, key: &str, args: Vec<std::ffi::OsString>) -> Result<()> {
-    ensure!(
-        key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Profilkennung fehlt"
-    );
-    let book = Book::read(&data.join("profiles").join(format!("{key}.json")))?;
-    ensure!(
-        key == id(&book.root) && book.root.canonicalize()? == book.root,
-        "Installation verschoben"
-    );
-    let p = book.active.as_ref().context("Kein aktives Profil")?;
-    ensure!(
-        !crate::swap::snapshots(data)
-            .iter()
-            .any(|(_, s)| s.game == book.root && s.state.contains("läuft")),
-        "Offene DLL-Änderung. Sicherungen im Manager prüfen."
-    );
-    let plan = p.plan()?;
-    if !plan.env.is_empty() || !plan.wrappers.is_empty() || !p.dlls.is_empty() {
-        let inv = library::inventory(&book.root);
-        ensure!(
-            inv.protected.is_empty() && !inv.incomplete,
-            "Geschütztes Spiel oder unvollständiger Scan. Startoption entfernen."
-        );
-        for (path, sha) in &p.dlls {
-            ensure!(
-                inv.dlls.contains(path) && catalog::read(path)?.1.sha == *sha,
-                "DLL-Profil noch nicht angewendet oder Spiel aktualisiert. Im Manager prüfen."
-            );
-        }
-    }
-    use std::os::unix::process::CommandExt;
-    bail!("{}", plan.command(args)?.exec())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,6 +694,13 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<Profile>(v.clone()).is_err(), "{v}");
         }
+    }
+    #[test]
+    fn merges_dll_overrides() {
+        let merge = |old| merge_overrides(old, "dxgi=n,b");
+        assert_eq!(merge(""), "dxgi=n,b");
+        assert_eq!(merge("dinput8=n,b"), "dinput8=n,b;dxgi=n,b");
+        assert_eq!(merge("DXGI.dll,d3d9=b;x="), "d3d9=b;x=;dxgi=n,b");
     }
     #[test]
     fn mfg_and_scaling() {

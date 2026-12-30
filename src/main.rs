@@ -1,8 +1,11 @@
+mod activation;
 mod app;
 mod bench;
 mod book;
 mod catalog;
+mod launch;
 mod library;
+mod notify;
 mod profile;
 mod runtime;
 mod storage;
@@ -16,22 +19,20 @@ fn main() -> eframe::Result {
         println!("DLSS Manager {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    let mut args = std::env::args_os().skip(1);
+    let flag = args.next();
+    if flag.as_ref().is_some_and(|f| f == "--run") {
+        let key = args.next().unwrap_or_default();
+        launch::run(storage::directory(), &key.to_string_lossy(), args.collect());
+        std::process::exit(1)
+    }
     let path = storage::directory().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
     });
-    let mut args = std::env::args_os().skip(1);
-    if let Some(flag) = args.next() {
+    if let Some(flag) = flag {
         if flag == "--diagnose" {
             println!("{}", system::detect().report());
-            return Ok(());
-        }
-        if flag == "--run" {
-            let key = args.next().unwrap_or_default();
-            if let Err(e) = profile::launch(&path, &key.to_string_lossy(), args.collect()) {
-                eprintln!("DLSS Manager · {e:#}");
-                std::process::exit(1)
-            }
             return Ok(());
         }
         if flag != "--smoke-test" {

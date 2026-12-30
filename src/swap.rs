@@ -72,6 +72,10 @@ fn lock(data: &Path, game: &Path) -> Result<fs::File> {
         game.canonicalize()? == game && !data.canonicalize()?.starts_with(game),
         "Ungültiger Spielordner"
     );
+    ensure!(
+        !crate::runtime::active(game),
+        "Geladene Spieldateien gefunden. Spiel schließen."
+    );
     for proc in entries(Path::new("/proc")) {
         if !proc
             .file_name()

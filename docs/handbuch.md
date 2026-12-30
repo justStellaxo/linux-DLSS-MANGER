@@ -26,6 +26,8 @@ Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstel
 
 ## Spielstart
 
+Während eines laufenden Offline-Spiels kann **Spiele → Geladene Bibliotheken prüfen** die sichtbaren Dateizuordnungen unter `/proc` lesen. Es werden nur Prozesse des eigenen Benutzers mit einer eingebundenen Datei im gewählten Spielordner berücksichtigt. Die Anzeige nennt Bibliotheken und gegebenenfalls die Produktversion der zugehörigen Datei auf der Festplatte. Ein eingebundenes Modul garantiert keine aktiven Effekte. Bei Containern oder eingeschränkten Rechten kann die Zuordnung fehlen.
+
 Für Steam nach dem Speichern **Profilstarter kopieren** verwenden. Bei Steam unter *Eigenschaften → Allgemein → Startoptionen* eintragen. Bisherige Optionen vor dem Ersetzen sichern. Den Installationsort des Programms stabil halten. Der Starter prüft das aktive Profil und festgelegte Dateihashes. Nach einem Spielupdate oder bei ausstehenden Dateiwechseln zuerst den Katalog oder die Sicherungen prüfen. Er schreibt beim Spielstart keine DLLs.
 
 **Startoptionen kopieren** erzeugt alternativ die momentane statische Befehlszeile. Sie enthält keinen Prüfmechanismus für die gespeicherten Dateien. Die App schreibt die Steam-Konfiguration nicht eigenständig um. Bei Steam als Flatpak muss die ausführbare Datei in der Sandbox sichtbar und lauffähig sein. Die statische Vorschau ist dort oft einfacher.

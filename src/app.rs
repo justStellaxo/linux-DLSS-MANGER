@@ -20,6 +20,7 @@ enum Event {
         Vec<(PathBuf, Result<crate::catalog::Item, String>)>,
     ),
     Measured(PathBuf, Result<Vec<crate::bench::Run>, String>),
+    Runtime(PathBuf, String),
     Operation(String),
     Info(String),
 }
@@ -47,6 +48,7 @@ pub struct Manager {
     inventory: Option<Inventory>,
     system: Option<System>,
     message: String,
+    runtime: String,
     started: bool,
     loading: bool,
     page: usize,
@@ -70,6 +72,7 @@ impl Manager {
             system: None,
             query: String::new(),
             message: String::new(),
+            runtime: String::new(),
             started: false,
             loading: false,
             page: 0,
@@ -97,6 +100,11 @@ impl Manager {
                     }
                 }
                 Event::Measured(path, res) => self.measured(path, res),
+                Event::Runtime(dir, info) => {
+                    if self.game.as_ref().is_some_and(|g| g.root == dir) {
+                        self.runtime = info
+                    }
+                }
                 Event::Operation(msg) => {
                     self.versions.done(&self.root);
                     if let Some(game) = self.game.clone() {
@@ -225,6 +233,7 @@ impl Manager {
     }
     fn select(&mut self, ui: &Ui, game: Game) {
         self.inventory = None;
+        self.runtime.clear();
         let dir = game.root.clone();
         self.message.clear();
         if self.game.as_ref().is_none_or(|g| g.root != dir) {
@@ -447,6 +456,17 @@ impl Manager {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("Geladene Bibliotheken prüfen")
+                        .on_hover_text("Während eines laufenden Offline-Spiels prüfen")
+                        .clicked()
+                    {
+                        let dir = g.root.clone();
+                        self.runtime = "Prüfung läuft …".into();
+                        self.work(ui, move || {
+                            Event::Runtime(dir.clone(), crate::runtime::summary(&dir))
+                        });
+                    }
                     if ui.button("Versionen wählen").clicked() {
                         self.page = 2
                     }
@@ -469,6 +489,9 @@ impl Manager {
                         self.refresh(ui)
                     }
                 });
+                if !self.runtime.is_empty() {
+                    ui.monospace(&self.runtime);
+                }
             });
         }
     }

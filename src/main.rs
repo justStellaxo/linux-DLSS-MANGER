@@ -3,6 +3,7 @@ mod bench;
 mod catalog;
 mod library;
 mod profile;
+mod runtime;
 mod storage;
 mod swap;
 mod system;

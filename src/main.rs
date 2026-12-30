@@ -15,6 +15,7 @@ mod removal;
 mod runtime;
 mod setup;
 mod signature;
+mod starter;
 mod storage;
 mod swap;
 mod system;

@@ -48,6 +48,39 @@ pub fn fields(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Passes every text value with the names of the objects around it. `None` if the file is damaged.
+pub fn walk(text: &str, mut visit: impl FnMut(&[String], &str, String)) -> Option<()> {
+    let mut path: Vec<String> = Vec::new();
+    let mut key: Option<String> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => path.push(key.take()?),
+            '}' => {
+                path.pop()?;
+                key = None
+            }
+            '/' if chars.peek() == Some(&'/') => while chars.next().is_some_and(|c| c != '\n') {},
+            '"' => {
+                let mut token = String::new();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => token.push(chars.next()?),
+                        c => token.push(c),
+                    }
+                }
+                match key.take() {
+                    Some(name) => visit(&path, &name, token),
+                    None => key = Some(token),
+                }
+            }
+            _ => {}
+        }
+    }
+    (path.is_empty() && text.contains('{')).then_some(())
+}
+
 /// Names of the objects at the given depth, for example the tools in `compatibilitytool.vdf`.
 pub fn objects(text: &str, wanted: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -80,6 +113,7 @@ pub struct Shortcut {
     pub name: String,
     pub exe: String,
     pub dir: String,
+    pub options: String,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -130,6 +164,7 @@ impl<'a> Reader<'a> {
                 (1, "appname") => s.name = self.text()?,
                 (1, "exe") => s.exe = self.text()?,
                 (1, "startdir") => s.dir = self.text()?,
+                (1, "launchoptions") => s.options = self.text()?,
                 _ => self.skip(kind, DEPTH)?,
             }
         }

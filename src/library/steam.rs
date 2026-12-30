@@ -52,6 +52,35 @@ impl SteamUpdate {
     }
 }
 
+/// How Steam itself was installed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Package {
+    #[default]
+    Native,
+    Flatpak,
+    Snap,
+}
+/// Where Steam may be, relative to the home folder.
+pub const FOLDERS: [(&str, Package); 5] = [
+    (".local/share/Steam", Package::Native),
+    (".steam/steam", Package::Native),
+    (
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        Package::Flatpak,
+    ),
+    (".snap/steam/common/.local/share/Steam", Package::Snap),
+    ("snap/steam/common/.local/share/Steam", Package::Snap),
+];
+/// A Steam installation and how it names a game.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steam {
+    pub dir: PathBuf,
+    pub package: Package,
+    pub app: u32,
+    /// The game was added by hand.
+    pub added: bool,
+}
+
 pub struct Installed {
     pub apps: Vec<u32>,
     pub update: SteamUpdate,
@@ -207,9 +236,17 @@ fn runner_for(
     found
 }
 
-pub fn games(steam: &Path, home: &Path, out: &mut Vec<Game>) {
+pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
     let Ok(s) = steamlocate::SteamDir::from_dir(steam) else {
         return;
+    };
+    let owner = |app, added| {
+        vec![Steam {
+            dir: steam.to_owned(),
+            package,
+            app,
+            added,
+        }]
     };
     let mapping = s.compat_tool_mapping().unwrap_or_default();
     let mut libs: Vec<_> = s.libraries().into_iter().flatten().flatten().collect();
@@ -254,6 +291,7 @@ pub fn games(steam: &Path, home: &Path, out: &mut Vec<Game>) {
                 runner: info.label(),
                 runner_info: info,
                 steam: Some(a.app_id),
+                steams: owner(a.app_id, false),
                 build: a.build_id,
                 prefix: prefix.is_dir().then_some(prefix),
                 update: a
@@ -292,6 +330,7 @@ pub fn games(steam: &Path, home: &Path, out: &mut Vec<Game>) {
                 runner: info.label(),
                 runner_info: info,
                 shortcut: Some(s.id),
+                steams: owner(s.id, true),
                 prefix: prefix.is_dir().then_some(prefix),
                 exe: Some(exe),
                 root_uncertain: uncertain,
@@ -322,7 +361,7 @@ mod tests {
     }
     fn list(steam: &Path) -> Vec<Game> {
         let mut out = Vec::new();
-        games(steam, steam.parent().unwrap(), &mut out);
+        games(steam, Package::Native, steam.parent().unwrap(), &mut out);
         out.sort_by_key(|g| g.name.clone());
         out
     }

@@ -614,6 +614,7 @@ impl Manager {
                 ui.label("Dateivorgang läuft …");
             });
         }
+        self.read_launcher(ui);
         let request = ui
             .add_enabled_ui(!self.versions.busy, |ui| self.profile_editor(ui))
             .inner;
@@ -823,6 +824,15 @@ impl Manager {
                 start_report(ui, r);
             });
         }
+        let app = std::env::current_exe().ok().and_then(program_file);
+        if !g.steams.is_empty() {
+            card(ui, |ui| {
+                let done = steam::launcher_card(ui, g, &self.launcher, app.as_deref(), current);
+                if let Err(e) = done {
+                    self.message = format!("{e:#}")
+                }
+            });
+        }
         card(ui, terms);
         options(ui, &mut editor.draft, &g.runner_info);
         // The line must start on this system, so it leaves out what the launcher would leave out.
@@ -834,7 +844,7 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|s| s.tools.iter().any(|t| t == "umu-run"));
             card(ui, |ui| {
-                if let Err(e) = start_card(ui, g, &plan.preview(), current, umu) {
+                if let Err(e) = start_card(ui, g, &plan.preview(), current, umu, app.as_deref()) {
                     self.message = format!("{e:#}")
                 }
             });
@@ -1123,12 +1133,17 @@ fn start_card(
     preview: &str,
     current: bool,
     umu: bool,
+    app: Option<&Path>,
 ) -> anyhow::Result<()> {
-    ui.strong("Spiel starten");
+    ui.strong(if g.steams.is_empty() {
+        "Spiel starten"
+    } else {
+        "Startoptionen ohne Profilstarter"
+    });
     ui.monospace(preview);
     ui.weak("Angeforderte Optionen. Ob sie wirken, zeigt erst das Spiel, zum Beispiel über die DLSS-Anzeige.");
     if !current {
-        ui.label("Zum Starten mit diesem Profil zuerst „Aktivieren“ wählen.");
+        ui.label("Zuerst „Aktivieren“ wählen, dann lässt sich die Zeile kopieren.");
         return Ok(());
     }
     if ui
@@ -1138,35 +1153,14 @@ fn start_card(
     {
         ui.ctx().copy_text(preview.into())
     }
-    let Some(app) = std::env::current_exe().ok().and_then(program_file) else {
-        ui.colored_label(
-            Color32::YELLOW,
-            "Die Programmdatei liegt nicht mehr an ihrem Platz, deshalb bitte DLSS Manager schließen und neu öffnen.",
-        );
-        return Ok(());
-    };
-    let quoted = app.to_string_lossy().replace('\'', "'\"'\"'");
-    let starter = format!("'{quoted}' --run {}", profile::id(&g.root));
-    if g.steam.is_some() || g.shortcut.is_some() {
-        let cmd = format!("{starter} %command%");
-        ui.label("Einmal in Steam unter Eigenschaften → Startoptionen eintragen. Weitere Profilwechsel übernimmt der Starter.");
-        ui.monospace(&cmd);
-        if ui.button("Profilstarter kopieren").clicked() {
-            ui.ctx().copy_text(cmd)
-        }
-        if let Some(id) = g.steam
-            && ui
-                .button("In Steam starten")
-                .on_hover_text("Steam verwendet die dort gespeicherten Startoptionen")
-                .clicked()
-        {
-            Command::new("steam")
-                .args(["-applaunch", &id.to_string()])
-                .spawn()
-                .map_err(|e| anyhow::anyhow!("Steam ließ sich nicht starten ({e})"))?;
-        }
+    if !g.steams.is_empty() {
         return Ok(());
     }
+    let Some(app) = app else {
+        ui.colored_label(Color32::YELLOW, steam::MOVED);
+        return Ok(());
+    };
+    let starter = steam::line(app, &g.root);
     ui.label("Im Launcher des Spiels einmal als vorangestellten Befehl eintragen, in Lutris „Command prefix“, in Heroic „Wrapper command“. Weitere Profilwechsel übernimmt der Starter.");
     ui.monospace(&starter);
     if ui.button("Profilstarter kopieren").clicked() {
@@ -1193,7 +1187,7 @@ fn start_card(
             path.starts_with(&g.root),
             "Programm außerhalb des Spielordners"
         );
-        direct.command(&app, &g.root, &path)?.spawn()?;
+        direct.command(app, &g.root, &path)?.spawn()?;
     }
     Ok(())
 }

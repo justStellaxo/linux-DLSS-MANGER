@@ -12,10 +12,10 @@ mod root;
 mod runner;
 mod scan;
 mod steam;
-mod vdf;
+pub mod vdf;
 pub use runner::{Runner, RunnerKind, from_command};
 pub use scan::{Finding, Inventory, SHOWN, inventory, inventory_confirmed};
-pub use steam::SteamUpdate;
+pub use steam::{FOLDERS as STEAM, Package, Steam, SteamUpdate};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -29,6 +29,8 @@ pub struct Game {
     pub steam: Option<u32>,
     /// Id of a game that was added to Steam by hand.
     pub shortcut: Option<u32>,
+    /// The Steam installations that list the game.
+    pub steams: Vec<Steam>,
     pub build: Option<u64>,
     /// State when the library was read. `Inventory::update` is current.
     pub update: SteamUpdate,
@@ -88,7 +90,7 @@ pub fn update(root: &Path) -> SteamUpdate {
         .map(|i| i.update)
         .unwrap_or_default()
 }
-fn read_bytes(path: &Path, max: u64) -> Option<Vec<u8>> {
+pub fn read_bytes(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     open_regular(path)
         .ok()?
@@ -97,7 +99,7 @@ fn read_bytes(path: &Path, max: u64) -> Option<Vec<u8>> {
         .ok()?;
     (data.len() as u64 <= max).then_some(data)
 }
-fn read_text(path: &Path, max: u64) -> Option<String> {
+pub fn read_text(path: &Path, max: u64) -> Option<String> {
     String::from_utf8(read_bytes(path, max)?).ok()
 }
 
@@ -106,32 +108,42 @@ pub fn discover(manual: Vec<PathBuf>) -> Vec<Game> {
     if let Some(base) = directories::BaseDirs::new() {
         let home = base.home_dir().canonicalize();
         let home = home.as_deref().unwrap_or(base.home_dir());
-        for rel in [
-            ".local/share/Steam",
-            ".steam/steam",
-            ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-            ".snap/steam/common/.local/share/Steam",
-            "snap/steam/common/.local/share/Steam",
-        ] {
-            steam::games(&home.join(rel), home, &mut out)
+        let mut seen = std::collections::BTreeSet::new();
+        for (rel, package) in STEAM {
+            if let Ok(dir) = home.join(rel).canonicalize()
+                && seen.insert(dir.clone())
+            {
+                steam::games(&dir, package, home, &mut out)
+            }
         }
         launchers::games(home, &mut out);
     }
     out.extend(manual.into_iter().map(Game::folder));
     // Shortcuts often repeat a game that its own launcher describes better.
     out.sort_by_key(|g| g.shortcut.is_some());
-    let mut seen = std::collections::BTreeSet::new();
-    out.retain_mut(|g| {
+    let mut out = unique(out);
+    out.sort_by_key(|g| g.name.to_lowercase());
+    out
+}
+
+/// One entry per folder, the first one wins.
+fn unique(all: Vec<Game>) -> Vec<Game> {
+    let mut out: Vec<Game> = Vec::new();
+    for mut g in all {
         let Ok(root) = g.root.canonicalize() else {
-            return false;
+            continue;
         };
         if !root.is_dir() || root.parent().is_none() {
-            return false;
+            continue;
         }
         g.root = root;
-        seen.insert(g.root.clone())
-    });
-    out.sort_by_key(|g| g.name.to_lowercase());
+        match out.iter_mut().find(|o| o.root == g.root) {
+            // Two Steam installations may share a library.
+            Some(o) if !o.steams.is_empty() => o.steams.append(&mut g.steams),
+            Some(_) => {}
+            None => out.push(g),
+        }
+    }
     out
 }
 

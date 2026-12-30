@@ -2,7 +2,7 @@
 use crate::{
     book::{self, Book},
     library::{self, Game},
-    profile, storage, swap,
+    profile, starter, storage, swap,
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -97,14 +97,6 @@ pub struct Starters {
     pub steam_found: bool,
 }
 
-const STEAM: [&str; 5] = [
-    ".local/share/Steam",
-    ".steam/steam",
-    ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-    ".snap/steam/common/.local/share/Steam",
-    "snap/steam/common/.local/share/Steam",
-];
-
 fn content(path: &Path) -> Result<Option<Vec<u8>>> {
     const MAX: u64 = 64 << 20;
     let file = match library::open_regular(path) {
@@ -117,72 +109,6 @@ fn content(path: &Path) -> Result<Option<Vec<u8>>> {
         bail!("zu groß")
     }
     Ok(Some(data))
-}
-/// The profile key in launch options such as `'/…/dlss-manager' --run KEY %command%`.
-fn key(options: &str) -> Option<&str> {
-    let (_, rest) = options.split_once("--run ")?;
-    let key = rest.split_whitespace().next()?;
-    (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())).then_some(key)
-}
-/// Launch options per app from `localconfig.vdf`, `None` if the file is damaged.
-fn launch_options(text: &str) -> Option<Vec<(String, String)>> {
-    let mut out = Vec::new();
-    let mut path: Vec<String> = Vec::new();
-    let mut key: Option<String> = None;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '{' => path.push(key.take()?),
-            '}' => {
-                path.pop()?;
-                key = None
-            }
-            '/' if chars.peek() == Some(&'/') => while chars.next().is_some_and(|c| c != '\n') {},
-            '"' => {
-                let mut token = String::new();
-                loop {
-                    match chars.next()? {
-                        '"' => break,
-                        '\\' => token.push(chars.next()?),
-                        c => token.push(c),
-                    }
-                }
-                let Some(name) = key.take() else {
-                    key = Some(token);
-                    continue;
-                };
-                if name.eq_ignore_ascii_case("LaunchOptions")
-                    && let [.., apps, id] = path.as_slice()
-                    && apps.eq_ignore_ascii_case("apps")
-                {
-                    out.push((id.clone(), token))
-                }
-            }
-            _ => {}
-        }
-    }
-    (path.is_empty() && text.contains('{')).then_some(out)
-}
-/// Name and launch options of the games that were added by hand, from `shortcuts.vdf`.
-fn shortcut_options(data: &[u8]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut name = String::new();
-    // Text values are stored as 0x01, key, 0x00, value, 0x00.
-    let mut parts = data.split(|b| *b == 0).peekable();
-    while let Some(part) = parts.next() {
-        let is = |key: &[u8]| {
-            part.len() > key.len()
-                && part[part.len() - key.len() - 1] == 1
-                && part[part.len() - key.len()..].eq_ignore_ascii_case(key)
-        };
-        let value = |v: Option<&&[u8]>| String::from_utf8_lossy(v.unwrap_or(&&b""[..])).into();
-        if is(b"appname") {
-            name = value(parts.peek())
-        } else if is(b"launchoptions") {
-            out.push((name.clone(), value(parts.peek())))
-        }
-    }
-    out
 }
 pub fn starters(data: &Path, home: &Path, games: &[Game]) -> Starters {
     let mut found = Starters::default();
@@ -217,15 +143,14 @@ pub fn starters(data: &Path, home: &Path, games: &[Game]) -> Starters {
     };
     let mut used = BTreeSet::new();
     let mut add = |options: &str, name: Option<String>, fallback: String| {
-        if let Some(key) = key(options) {
-            let key = key.to_ascii_lowercase();
+        if let Some((_, key)) = starter::parts(&starter::words(options)) {
             let name = name.or_else(|| books.get(&key).map(|r| folder(r)));
             used.insert(key);
             found.steam.insert(name.unwrap_or(fallback));
         }
     };
     let mut seen = BTreeSet::new();
-    for steam in STEAM {
+    for (steam, _) in library::STEAM {
         let Ok(users) = home.join(steam).join("userdata").canonicalize() else {
             continue;
         };
@@ -235,7 +160,9 @@ pub fn starters(data: &Path, home: &Path, games: &[Game]) -> Starters {
         for user in library::entries(&users) {
             let path = user.join("config/localconfig.vdf");
             match content(&path).map(|c| {
-                c.map(|c| launch_options(&String::from_utf8_lossy(&c)).context("beschädigt"))
+                c.map(|c| {
+                    starter::launch_options(&String::from_utf8_lossy(&c)).context("beschädigt")
+                })
             }) {
                 Ok(None) => {}
                 Ok(Some(Ok(list))) => {
@@ -254,9 +181,9 @@ pub fn starters(data: &Path, home: &Path, games: &[Game]) -> Starters {
             match content(&path) {
                 Ok(None) => {}
                 Ok(Some(c)) => {
-                    for (name, options) in shortcut_options(&c) {
-                        let name = (!name.trim().is_empty()).then_some(name);
-                        add(&options, name, "Hinzugefügtes Spiel ohne Namen".into())
+                    for s in library::vdf::shortcuts(&c) {
+                        let name = (!s.name.trim().is_empty()).then_some(s.name);
+                        add(&s.options, name, "Hinzugefügtes Spiel ohne Namen".into())
                     }
                 }
                 Err(_) => found.unreadable.push(path),
@@ -416,11 +343,11 @@ mod tests {
         assert_eq!((found.unreadable.len(), found.profiles.len()), (1, 4));
         for n in 0..text.len() {
             if text.is_char_boundary(n) {
-                launch_options(&text[..n]);
+                starter::launch_options(&text[..n]);
             }
         }
         for n in 0..shortcuts.len() {
-            shortcut_options(&shortcuts[..n]);
+            library::vdf::shortcuts(&shortcuts[..n]);
         }
     }
 }

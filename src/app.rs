@@ -3,6 +3,7 @@ mod folder;
 mod measure;
 mod overview;
 mod profiles;
+mod steam;
 pub mod theme;
 mod unlocks;
 mod unusable;
@@ -34,6 +35,7 @@ enum Event {
     Operation(Result<String, String>),
     Stock(versions::Stock),
     Doctor(String),
+    Launcher(PathBuf, steam::Sides),
     Terminal(Result<String, String>, Option<Box<crate::setup::Pending>>),
 }
 const PAGES: [&str; 8] = [
@@ -52,6 +54,7 @@ const GREEN: Color32 = Color32::from_rgb(180, 232, 95);
 pub struct Manager {
     measure: measure::Measure,
     editor: profiles::Editor,
+    launcher: steam::Launcher,
     overview: overview::Overview,
     versions: versions::Versions,
     unlocks: unlocks::Unlocks,
@@ -91,6 +94,7 @@ impl Manager {
         Self {
             measure: Default::default(),
             editor: Default::default(),
+            launcher: Default::default(),
             overview: Default::default(),
             versions: versions::Versions::new(&root),
             unlocks,
@@ -165,6 +169,7 @@ impl Manager {
                 }
                 Event::Stock(stock) => self.versions.stocked(stock),
                 Event::Doctor(text) => self.doctor = Some(text),
+                Event::Launcher(root, sides) => self.launcher.arrived(root, sides),
                 Event::Terminal(result, pending) => self.launched(result, pending),
             }
         }
@@ -390,6 +395,7 @@ impl Manager {
         }
         self.inventory = None;
         self.starts_read = None;
+        self.launcher.outdated();
         self.runtime.clear();
         let dir = game.root.clone();
         let data = self.root.clone();
@@ -1049,5 +1055,52 @@ mod window {
         other.editor.draft.fps = 0;
         click(&mut other, &ctx, "Standard");
         assert!(other.leaving.is_none());
+    }
+    #[test]
+    fn says_before_the_start_whether_steam_knows_the_launcher() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (data, root) = (base.join("data"), base.join("Spiel"));
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let steam = library::Steam {
+            dir: base.join("Steam"),
+            app: 42,
+            ..Default::default()
+        };
+        let config = steam.dir.join("userdata/7/config");
+        fs::create_dir_all(&config).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(data.clone());
+        app.system = Some(System::default());
+        app.page = 3;
+        select(&mut app, &ctx, &root);
+        app.game.as_mut().unwrap().steams = vec![steam];
+        let mut shown = |options: Option<&str>| {
+            if let Some(o) = options {
+                let text = format!(r#""U" {{ "apps" {{ "42" {{ "LaunchOptions" "{o}" }} }} }}"#);
+                fs::write(config.join("localconfig.vdf"), text).unwrap();
+            }
+            app.launcher.outdated();
+            for _ in 0..500 {
+                frame(&mut app, &ctx, vec![]);
+                if app.launcher.found.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let list = frame(&mut app, &ctx, vec![]);
+            move |text: &str| list.iter().any(|(t, _)| t.contains(text))
+        };
+        let on = shown(None);
+        assert!(on("lässt sich nicht feststellen") && on("In Steam starten"));
+        assert!(!on("Trotzdem"));
+        let on = shown(Some("mangohud %command%"));
+        assert!(on("steht nicht in den Startoptionen") && on("Trotzdem in Steam starten"));
+        assert!(on("mangohud %command%"));
+        let program = std::env::current_exe().unwrap();
+        let line = steam::line(&program, &root) + " %command%";
+        let on = shown(Some(&line));
+        assert!(on("Der Profilstarter steht in den Startoptionen") && !on("Trotzdem"));
     }
 }

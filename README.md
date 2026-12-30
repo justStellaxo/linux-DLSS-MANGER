@@ -32,4 +32,10 @@ Die App ersetzt keine Treiber und installiert keine Mods. Smooth Motion, VFG, Tr
 - [Testanleitung und Abnahmematrix](docs/abnahme.md)
 - [Recherche und technische Quellen](docs/linux-rtx-recherche.de.md)
 
-Die Anwendung verwendet eframe, egui und wgpu. Der Python-Prototyp liegt als unveränderte Referenz im Git-Verzeichnis `legacy/`. Sein Code und seine alten Tests sind vom Rust-Build getrennt.
+Die Anwendung verwendet eframe, egui und wgpu. Der Python-Prototyp liegt als Referenz im Git-Verzeichnis `legacy/`. Sein Programmcode blieb unverändert. Sein Code und seine alten Tests sind vom Rust-Build getrennt.
+
+## Lizenz
+
+DLSS Manager steht unter der [MIT-Lizenz](LICENSE), einschließlich des Prototyps unter `legacy/`. Die eingebundenen Rust-Pakete und Schriften behalten ihre eigenen Lizenzen. Das Linux-Paket enthält deren Angaben und Texte in `THIRD-PARTY-NOTICES.txt`. `packaging/package.sh` erzeugt diese Datei bei jedem Paketbau aus `Cargo.lock` und der verwendeten Rust-Toolchain.
+
+NVIDIA-DLLs, Grafiktreiber und externe Mods gehören nicht zum Projekt und liegen dem Paket nicht bei. Für sie gelten die Lizenzen der jeweiligen Anbieter, auch wenn die App eine DLL auf Anforderung herunterlädt. Die Kernelmodule gpu-unlock und turing-unlock sind eigenständige Projekte unter GPL-2.0. Die App enthält sie nicht.

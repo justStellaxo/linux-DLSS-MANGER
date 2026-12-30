@@ -168,4 +168,6 @@ DLLS-Manager/
 
 ## License
 
+MIT, see [LICENSE](../LICENSE).
+
 Alpha prototype. Not production-ready for broad deployment.

@@ -18,6 +18,11 @@ cmp ./dlss-manager "$app"
 test -x "$app"
 grep -Fx "Exec=\"$app\"" "$XDG_DATA_HOME/applications/dlss-manager.desktop"
 test -r "$XDG_DATA_HOME/icons/hicolor/scalable/apps/dlss-manager.svg"
+for text in LICENSE THIRD-PARTY-NOTICES.txt; do
+    test -s "$text"
+    cmp "$text" "$XDG_DATA_HOME/doc/dlss-manager/$text"
+done
+grep -Fq 'epaint_default_fonts' "$XDG_DATA_HOME/doc/dlss-manager/THIRD-PARTY-NOTICES.txt"
 "$app" --version
 "$app" --diagnose > "$testdir/report"
 grep -q 'Vulkan' "$testdir/report"

@@ -20,6 +20,8 @@ Das Hauptfenster wurde im virtuellen Wayland-Desktop mit 1200 × 800 Pixeln gepr
 
 Das Paket ist lokal unter `dist/` verfügbar. Es enthält keine NVIDIA-Dateien oder installierten Mods. Es wurde kein GitHub-Release erstellt.
 
+Das Projekt steht seit dem 30. Dezember 2026 unter der MIT-Lizenz. Neue Pakete enthalten `LICENSE` und die Lizenzhinweise der eingebundenen Pakete.
+
 ## Bis zur Freigabe offen
 
 - Die Entwicklung prüft den Standardpfad auf einem freigegebenen Linux-Rechner mit RTX-Karte und Offline-Spiel. Der Entwicklungsserver besitzt keine NVIDIA-GPU. Der erste Nachweis soll den unveränderten Spielstart, den Wechsel, den aktiven DLSS-Indikator und die Rückkehr zum Original abdecken.

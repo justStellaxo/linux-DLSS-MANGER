@@ -13,7 +13,7 @@ cd dlss-manager-1.0.0-alpha.1-linux-x86_64
 ./install.sh
 ```
 
-Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstellt einen Menüeintrag. Ein erneuter Aufruf aktualisiert das Programm. Die Binärdatei ist für die Linux-Systembibliotheken des Build-Rechners erstellt. Bei einer älteren glibc lokal aus dem Quellcode bauen.
+Der Installer legt die Anwendung unter `~/.local/bin/dlss-manager` ab und erstellt einen Menüeintrag. Die Lizenz und die Hinweise zu den eingebundenen Paketen liegen danach unter `~/.local/share/doc/dlss-manager/`, bei gesetztem `XDG_DATA_HOME` unter `doc/dlss-manager/` in diesem Ordner. Ein erneuter Aufruf aktualisiert das Programm. Die Binärdatei ist für die Linux-Systembibliotheken des Build-Rechners erstellt. Bei einer älteren glibc lokal aus dem Quellcode bauen.
 
 ## Erste Schritte
 
@@ -61,4 +61,4 @@ Unter `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/` liegen Katalog, Ordnerlis
 
 Nach einem Abbruch **Sicherungen** öffnen und die jüngste offene Gruppe prüfen. Bei mehreren Wechseln in umgekehrter Reihenfolge zurückgehen. Bei abweichendem Hash nach einem Spielupdate verweigert die App das Überschreiben. Dann den aktuellen Stand mit dem Launcher reparieren oder neu prüfen und die Profilbindung aktualisieren.
 
-Vor einer Deinstallation zuerst die gewünschten Originale wiederherstellen und den Profilstarter aus den Steam-Optionen entfernen. Dann die Binärdatei, den Menüeintrag `applications/dlss-manager.desktop` und das Symbol `icons/hicolor/scalable/apps/dlss-manager.svg` unter dem Benutzer-Datenverzeichnis entfernen. Die Sicherungen gesondert aufbewahren.
+Vor einer Deinstallation zuerst die gewünschten Originale wiederherstellen und den Profilstarter aus den Steam-Optionen entfernen. Dann die Binärdatei `~/.local/bin/dlss-manager` entfernen, außerdem unter dem Benutzer-Datenverzeichnis den Menüeintrag `applications/dlss-manager.desktop`, das Symbol `icons/hicolor/scalable/apps/dlss-manager.svg` und den Ordner `doc/dlss-manager/` mit den Lizenztexten. Die Sicherungen gesondert aufbewahren.

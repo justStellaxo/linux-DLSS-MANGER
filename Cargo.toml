@@ -3,6 +3,7 @@ name = "dlss-manager"
 version = "1.0.0-alpha.1"
 edition = "2024"
 publish = false
+license = "MIT"
 description = "Native Linux desktop manager for DLSS and Proton profiles"
 
 [dependencies]

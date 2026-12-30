@@ -6,6 +6,7 @@
 mod machine;
 
 use machine::*;
+use sha2::{Digest, Sha256};
 use std::process::{Command, Output};
 
 fn run(m: &Machine, args: &[&str]) -> Output {
@@ -23,6 +24,7 @@ fn run(m: &Machine, args: &[&str]) -> Output {
         .args(args)
         .env("DLSS_MANAGER_TEST_MACHINE", m.root())
         .env("XDG_DATA_HOME", m.path("data"))
+        .env("HOME", m.path("home"))
         .output()
         .unwrap()
 }
@@ -68,12 +70,70 @@ fn plan_prints_each_script() {
 }
 
 #[test]
+fn swapped_names_files_and_sets_the_exit_code() {
+    let m = Machine::new();
+    let ask = |code| {
+        let out = run(&m, &["--swapped"]);
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{error}");
+        (String::from_utf8(out.stdout).unwrap(), error)
+    };
+    assert!(ask(0).0.contains("Keine getauschten"));
+    assert!(!m.path("data").exists(), "asking creates no folders");
+    let journal = "data/dlss-manager/backups/2026-01-01_00-00-00_0/journal.json";
+    let write = |state: &str| {
+        let row = serde_json::json!({"relative": "bin/nvngx_dlss.dll", "old": "a", "new": "b"});
+        let text = serde_json::json!({"game": "/spiele/De\u{1b}mo", "state": state, "rows": [row]});
+        m.write(journal, text.to_string())
+    };
+    write("Angewendet");
+    assert_eq!(ask(3).0, "/spiele/De?mo\n  bin/nvngx_dlss.dll\n");
+    write("Wechsel läuft");
+    assert!(ask(3).0.contains("Wechsel unterbrochen"));
+    for done in ["Vorbereitung", "Wiederhergestellt", "Abgeschlossen"] {
+        write(done);
+        ask(0);
+    }
+    m.write(journal, "{");
+    assert!(ask(1).1.contains("nicht lesbar"));
+}
+
+#[test]
+fn starters_name_the_games_from_steam_and_the_profiles() {
+    let m = Machine::new();
+    let ask = || {
+        let out = run(&m, &["--starters"]);
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(ask().starts_with("Kein Profilstarter"));
+    assert!(!m.path("data").exists(), "asking creates no folders");
+    let id = |root: &str| format!("{:x}", Sha256::digest(root));
+    for root in ["/spiele/Eins", "/spiele/Zwei"] {
+        let book = serde_json::json!({"root": root, "selected": "", "profiles": {"Demo": {}}});
+        let file = format!("data/dlss-manager/profiles/{}.json", id(root));
+        m.write(&file, book.to_string());
+    }
+    let options = format!("'/x/dlss-manager' --run {} %command%", id("/spiele/Eins"));
+    m.write(
+        "home/.local/share/Steam/userdata/1/config/localconfig.vdf",
+        format!(r#""U" {{ "apps" {{ "42" {{ "LaunchOptions" "{options}" }} }} }}"#),
+    );
+    let text = ask();
+    let (steam, profiles) = text.split_once("Gespeicherte Profile").unwrap();
+    assert!(steam.contains("\n  Eins\n"), "{text}");
+    assert!(profiles.contains("  Zwei · /spiele/Zwei"), "{text}");
+}
+
+#[test]
 fn bad_input_is_explained() {
     let m = Machine::example();
     let pair = format!("{BLACKWELL_1},{BLACKWELL_2}");
     for (args, code, part) in [
         (vec!["--nope"], 2, "Unbekannte Option „--nope“"),
         (vec!["--json", "x"], 2, "Unbekannte Angabe „x“"),
+        (vec!["--swapped", "x"], 2, "Unbekannte Angabe „x“"),
+        (vec!["--starters", "x"], 2, "Unbekannte Angabe „x“"),
         (vec!["--plan"], 2, "braucht einen Unlock"),
         (vec!["--plan", "turbo", AMPERE], 2, "Unbekannter Unlock"),
         (vec!["--plan", "gpu_unlock", "03:00.0"], 2, "PCI-Adresse"),

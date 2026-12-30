@@ -1,12 +1,13 @@
-//! `--json` and `--plan`. Both only print, nothing is executed.
-use crate::{setup, system, wording::de};
+//! `--json`, `--plan`, `--swapped` and `--starters`. All of them only print, nothing is changed.
+use crate::{removal, setup, system, wording::de};
 use gpu_unlocker::text::Lang;
 use gpu_unlocker::*;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::path::PathBuf;
 
 const USAGE: &str = "\
-dlss-manager [--diagnose | --json | --smoke-test | --version | --help]
+dlss-manager [--diagnose | --json | --swapped | --starters | --smoke-test | --version | --help]
 dlss-manager --run ID PROGRAMM …
 dlss-manager --plan UNLOCK PCI[,PCI] [--trial] [--undo | --verify]";
 
@@ -24,18 +25,23 @@ const UNLOCKS: [&str; 9] = [
 
 /// Wrong input. The program could not make sense of the command line.
 const BAD_INPUT: i32 = 2;
+/// Answer of `--swapped`: only the backups lead back to the original files.
+/// The uninstaller deletes no data unless the answer is 0.
+const SWAPPED: i32 = 3;
 
 /// Handles the options of this file and returns the exit code, or `None` if the
 /// command line is for someone else.
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<i32> {
     let flag = args.next()?;
     let result = match flag.to_str()? {
-        "--json" => json(args),
-        "--plan" => plan(args),
+        "--json" => json(args).map(|text| (0, text)),
+        "--plan" => plan(args).map(|text| (0, text)),
+        "--swapped" => swapped(args),
+        "--starters" => starters(args).map(|text| (0, text)),
         _ => return None,
     };
     Some(match result {
-        Ok(text) => print(&text),
+        Ok((code, text)) => print(&text).max(code),
         Err((code, message)) => {
             eprintln!("DLSS Manager · {message}");
             code
@@ -68,14 +74,94 @@ fn bad(message: impl Into<String>) -> Failure {
     (BAD_INPUT, format!("{}\n{USAGE}", message.into()))
 }
 
-fn json(mut args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
-    if let Some(extra) = args.next() {
-        return Err(bad(format!(
+fn nothing_else(mut args: impl Iterator<Item = OsString>) -> Result<(), Failure> {
+    match args.next() {
+        None => Ok(()),
+        Some(extra) => Err(bad(format!(
             "Unbekannte Angabe „{}“",
             extra.to_string_lossy()
-        )));
+        ))),
     }
+}
+
+fn json(args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
+    nothing_else(args)?;
     serde_json::to_string_pretty(&system::scan()).map_err(|e| (1, e.to_string()))
+}
+
+/// Like `storage::directory`, but does not create the folder.
+fn data() -> Result<PathBuf, Failure> {
+    Ok(directories::BaseDirs::new()
+        .ok_or((1, "Kein Benutzerverzeichnis verfügbar".to_owned()))?
+        .data_local_dir()
+        .join("dlss-manager"))
+}
+
+/// File and game names come from elsewhere and must not control the terminal.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn swapped(args: impl Iterator<Item = OsString>) -> Result<(i32, String), Failure> {
+    nothing_else(args)?;
+    let games = removal::swapped(&data()?).map_err(|e| (1, format!("{e:#}")))?;
+    if games.is_empty() {
+        return Ok((0, "Keine getauschten Spieldateien bekannt.".into()));
+    }
+    let mut lines = Vec::new();
+    for found in games {
+        lines.push(format!(
+            "{}{}",
+            shown(&found.game.to_string_lossy()),
+            if found.interrupted {
+                " · Wechsel unterbrochen"
+            } else {
+                ""
+            }
+        ));
+        for file in found.files {
+            lines.push(format!("  {}", shown(&file.to_string_lossy())))
+        }
+    }
+    Ok((SWAPPED, lines.join("\n")))
+}
+
+fn starters(args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
+    nothing_else(args)?;
+    let found = removal::find_starters(&data()?).map_err(|e| (1, format!("{e:#}")))?;
+    let mut lines = Vec::new();
+    let mut list = |title: &str, names: Vec<String>| {
+        if !names.is_empty() {
+            lines.push(title.to_owned());
+            lines.extend(names.iter().map(|name| format!("  {}", shown(name))));
+        }
+    };
+    list(
+        "Profilstarter in den Steam-Startoptionen:",
+        found.steam.into_iter().collect(),
+    );
+    list(
+        if found.steam_found {
+            "Gespeicherte Profile, in Steam ist dort kein Profilstarter gefunden worden:"
+        } else {
+            "Gespeicherte Profile, Steams Startoptionen waren nicht zu finden:"
+        },
+        found.profiles.into_iter().collect(),
+    );
+    list(
+        "Nicht lesbar, die Liste kann unvollständig sein:",
+        found
+            .unreadable
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+    );
+    if lines.is_empty() {
+        lines.push("Kein Profilstarter und keine gespeicherten Profile gefunden.".into())
+    }
+    Ok(lines.join("\n"))
 }
 
 fn target(id: &str, cards: &str) -> Result<PlanTarget, Failure> {
@@ -135,11 +221,7 @@ fn plan(args: impl Iterator<Item = OsString>) -> Result<String, Failure> {
         return Err(bad("--undo und --verify schließen sich aus"));
     }
     let target = target(id, cards)?;
-    let root = directories::BaseDirs::new()
-        .ok_or((1, "Kein Benutzerverzeichnis verfügbar".to_owned()))?
-        .data_local_dir()
-        .join("dlss-manager");
-    let dir = setup::source_dir(&root);
+    let dir = setup::source_dir(&data()?);
     let report = system::scan();
     let script = if verify {
         setup::verify_script(&report, &target)

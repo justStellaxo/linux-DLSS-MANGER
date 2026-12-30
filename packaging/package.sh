@@ -11,7 +11,7 @@ name=dlss-manager-"$version"-linux-$(uname -m)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage" "$notices"' EXIT
 mkdir -p "$stage/$name/docs" dist
-install -m 755 "$program" packaging/install.sh "$stage/$name/"
+install -m 755 "$program" packaging/install.sh packaging/uninstall.sh "$stage/$name/"
 install -m 644 packaging/dlss-manager.svg README.md LICENSE "$stage/$name/"
 install -m 644 "$notices" "$stage/$name/THIRD-PARTY-NOTICES.txt"
 install -m 644 docs/uebersicht.png docs/handbuch.md docs/abnahme.md docs/status.md docs/arbeitsplan.md docs/linux-rtx-recherche.de.md "$stage/$name/docs/"

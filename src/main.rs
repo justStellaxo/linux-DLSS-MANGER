@@ -10,6 +10,7 @@ mod launch;
 mod library;
 mod notify;
 mod profile;
+mod removal;
 mod runtime;
 mod setup;
 mod storage;

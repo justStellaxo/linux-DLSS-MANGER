@@ -97,7 +97,7 @@ fn debian() {
         "GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT gpu_unlock.targets=0000:03:00.0\"\n"
     ));
     assert_eq!(plan.targets, [AMPERE]);
-    assert_eq!(plan.proof, Proof::ReadFromUpstreamSources);
+    assert_eq!(plan.proof, Proof::BuiltOnTestMachine);
     assert_eq!(plan.upstream.as_ref().unwrap().version, "2.0.0");
     assert!(
         plan.cautions
@@ -117,8 +117,11 @@ fn debian() {
     );
     check_syntax(&plan);
     let script = render_script(&plan, Phase::Apply, Lang::De);
+    // The build is proven, everything after it is not.
+    assert!(script.contains("nur der Bau geprüft"));
     assert!(script.contains("noch nie ausprobiert"));
     assert!(render_script(&plan, Phase::Apply, Lang::En).contains("never tried"));
+    assert!(script.contains("in /boot je Kernel gut 100 MB"));
     assert!(script.contains(&format!("den Ordner {dir}-inputs löschen")));
     // The restart is announced, not run.
     assert!(script.lines().all(|l| !l.starts_with("sudo systemctl")));
@@ -224,6 +227,7 @@ fn fedora() {
             .iter()
             .any(|c| c.kind == CautionKind::DownloadsNotChecked)
     );
+    assert_eq!(on.proof, Proof::ReadFromUpstreamSources);
     let set = "grubby --update-kernel=ALL --args=gpu_unlock.targets=0000:03:00.0";
     assert!(steps.contains(&set.into()));
     let remove = "grubby --update-kernel=ALL --remove-args=gpu_unlock.targets";
@@ -252,6 +256,7 @@ fn arch_and_other() {
     m.write("etc/os-release", "ID=cachyos\nID_LIKE=arch\n");
     let on = enable(&m, AMPERE);
     assert!(lines(&on.steps).contains(&"make install-arch".into()));
+    assert_eq!(on.proof, Proof::ReadFromUpstreamSources);
     let option = "gpu_unlock.targets=0000:03:00.0".to_owned();
     let by_hand = StepKind::SetKernelOptionByHand { option };
     assert!(on.steps.iter().any(|s| s.kind == by_hand && s.manual));
@@ -298,6 +303,11 @@ fn turing_and_conflict() {
             .contains(&"git checkout -f -B pinned 417f333263ff169e8f449c931b70db9dfd7b8ef4".into())
     );
     assert!(steps.contains(&"make install-deb".into()));
+    // Its build fails for lack of a pinned file, so the plan stops and says so.
+    assert_eq!(on.proof, Proof::ReadFromUpstreamSources);
+    assert!(on.steps[0].manual);
+    let note = on.steps[0].text(Lang::De);
+    assert!(note.contains("scheitert zurzeit") && note.contains("gpu-unlock"));
     assert!(written(&on.steps).contains("turing_unlock.targets=0000:01:00.0"));
     m.load("gpu_unlock", "all");
     let other = UnlockId::GpuUnlock;
@@ -378,6 +388,48 @@ fn p2p_and_bar_are_guided() {
     for p in [&same, &mixed, &off, &on] {
         check_syntax(p);
     }
+}
+
+/// Only a plan that builds the proven module may claim the build.
+#[test]
+fn proof_belongs_to_the_built_plan() {
+    let m = Machine::example();
+    let trial = plan(&m.scan(), &request(Action::Enable { trial: true }, AMPERE)).unwrap();
+    assert_eq!(trial.proof, Proof::BuiltOnTestMachine);
+    m.load("gpu_unlock", AMPERE);
+    let off = plan(&m.scan(), &request(DISABLE, AMPERE)).unwrap();
+    assert_eq!(off.proof, Proof::ReadFromUpstreamSources);
+}
+
+/// CUDA refuses such a pair although the driver says OK.
+#[test]
+fn different_chips_of_one_generation_get_a_note() {
+    let notes = |m: &Machine, a: &str, b: &str| {
+        let report = m.scan();
+        let target = PlanTarget::P2p {
+            a: a.into(),
+            b: b.into(),
+        };
+        let on = PlanRequest {
+            action: ENABLE,
+            target: target.clone(),
+            source_dir: String::new(),
+        };
+        let plan = plan(&report, &on).unwrap();
+        assert_eq!(plan.proof, Proof::ReadFromUpstreamSources);
+        assert_eq!(plan.verify, verify_steps(&report, &target).unwrap());
+        assert_eq!(plan.verify.last().unwrap().kind, StepKind::CheckP2pData);
+        check_syntax(&plan);
+        let note = |s: &&Step| s.text(Lang::De).contains("verschiedene Chips");
+        plan.verify.iter().filter(note).count()
+    };
+    let m = Machine::example();
+    assert_eq!(notes(&m, BLACKWELL_1, BLACKWELL_2), 0);
+    assert_eq!(notes(&m, BLACKWELL_1, AMPERE), 0, "libcuda patch instead");
+    // GB203 next to the GB206 cards.
+    let other = "0000:04:00.0";
+    m.card(other, 0x2c05, "nvidia");
+    assert_eq!(notes(&m, BLACKWELL_1, other), 1);
 }
 
 #[test]
@@ -467,7 +519,7 @@ fn hostile_plan_stays_quoted() {
 fn plan_survives_serde() {
     let p = enable(&Machine::example(), AMPERE);
     let json = serde_json::to_string(&p).unwrap();
-    assert!(json.contains("\"proof\":\"read_from_upstream_sources\""));
+    assert!(json.contains("\"proof\":\"built_on_test_machine\""));
     assert_eq!(serde_json::from_str::<Plan>(&json).unwrap(), p);
 }
 

@@ -66,7 +66,13 @@ P2P gehört zu einem Kartenpaar und hat eigene Zustände: `NotOffered`, `Offered
 
 ## Pläne
 
-Ein `Plan` enthält Schritte, Prüfungen und den Rückweg. Ausführen muss ihn das aufrufende Programm oder der Nutzer. Das Feld `proof` sagt, wie gut die Befehle belegt sind. Zurzeit sind sie **nur aus den Quellen der Projekte gelesen** und noch nie ausprobiert. Nach einem beendeten Probelauf ist das Modul installiert und nirgends eingetragen. `Action::Disable { remove_packages: true }` entfernt dann die Pakete, sonst lautet die Antwort `NothingToDo`.
+Ein `Plan` enthält Schritte, Prüfungen und den Rückweg. Ausführen muss ihn das aufrufende Programm oder der Nutzer. Das Feld `proof` sagt, wie gut die Befehle belegt sind:
+
+- `BuiltOnTestMachine` steht nur bei Plänen, die gpu-unlock unter Debian oder Ubuntu bauen. Unter Ubuntu 26.04 mit Kernel 7.0 klappten Download, Prüfsummen, Paketbau und das Übersetzen des Moduls. **Installation, Start, Rückweg und Wirkung sind ungeprüft.**
+- Alle anderen Pläne sind `ReadFromUpstreamSources`, also nur gelesen und noch nie ausprobiert.
+- Der Bau von turing-unlock scheitert zurzeit, weil eine festgelegte Datei nicht mehr im Archiv von CachyOS liegt (Stand 30.12.2026). Der Plan beginnt deshalb mit einem Hinweis. gpu-unlock deckt dieselben Karten ab.
+
+Nach einem beendeten Probelauf ist das Modul installiert und nirgends eingetragen. `Action::Disable { remove_packages: true }` entfernt dann die Pakete, sonst lautet die Antwort `NothingToDo`.
 
 | Funktion | Zweck |
 |---|---|

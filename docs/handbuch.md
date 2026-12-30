@@ -310,7 +310,7 @@ Je Spiel bleiben höchstens fünf Läufe erhalten. Belegen die älteren zusammen
 
 Manche NVIDIA-Karten sind ab Werk gebremst oder nutzen eine Fähigkeit nicht. Freie Projekte heben einzelne dieser Grenzen auf. Die Seite **Unlocks** zeigt für jede Karte Chip, Generation, Treiber, Version und Speicherfenster, dazu jeden bekannten Unlock mit seinem Zustand. Oben steht, welcher Treiber geladen ist und ob der Community-Treiber nvdriver eine Karte steuert.
 
-**Wichtig vorab:** Die Befehle zum Einrichten stammen aus den Quellen der Projekte. Der DLSS Manager hat sie nur gelesen und noch nie ausgeführt. Es gibt keinen Test auf echter Hardware, weder für das Einrichten noch für den Rückweg. Ein Fehlschlag kann bedeuten, dass der Rechner nicht normal startet. Halte den Rückweg bereit, bevor du anfängst.
+**Wichtig vorab:** Die Befehle zum Einrichten stammen aus den Quellen der Projekte. Ausprobiert ist nur der Bau von gpu-unlock unter Ubuntu 26.04: Die Pakete entstehen und das Modul lässt sich übersetzen. Installiert wurde nichts. Alles andere ist nur gelesen. Der Plan nennt den Stand jeweils oben. Es gibt keinen Test auf echter Hardware, weder für das Einrichten noch für den Rückweg. Ein Fehlschlag kann bedeuten, dass der Rechner nicht normal startet. Halte den Rückweg bereit, bevor du anfängst.
 
 ### Was die Unlocks bringen
 
@@ -342,12 +342,20 @@ Unter jedem Zustand stehen die Nachweise mit Quelle und Zeit.
 ### Einrichten mit Probelauf
 
 1. **Einrichten …** beim gewünschten Unlock öffnen. Hürden und Risiken lesen, auch die verlinkten Berichte.
-2. **Probelauf** gewählt lassen. Das Modul wird installiert, die Startkonfiguration bleibt unverändert. Du trägst die Option einmal von Hand im Startmenü ein. Sie gilt nur für diesen einen Start.
+2. **Probelauf** gewählt lassen. Das Modul wird installiert, die Einstellungen im Startmenü bleiben unverändert. Die Startabbilder in `/boot` werden dabei neu erzeugt und enthalten danach das Modul und seine Firmware. Je Kernel sollten dort gut 100 MB frei sein. Du trägst die Option einmal von Hand im Startmenü ein. Sie gilt nur für diesen einen Start.
 3. Unter **Rückweg** das Skript speichern, am besten auch auf einem anderen Gerät.
 4. Das Kästchen zu den Risiken ankreuzen und **Im Terminal öffnen** wählen, oder das Skript kopieren und selbst starten. Es hält bei Handgriffen an, fragt selbst nach dem Passwort und startet den Rechner nicht neu. Die App läuft nie mit Administratorrechten.
 5. Neu starten und prüfen. Erst nach einem gelungenen Probelauf **Dauerhaft einrichten** wählen.
 
 Die Quellen der Projekte landen in `${XDG_DATA_HOME:-~/.local/share}/dlss-manager/quellen/`, die geöffneten Skripte daneben in `unlocks/`. Für Resizable BAR, P2P und nvdriver beschreibt der Plan vor allem Handgriffe und verweist auf die Anleitungen der Projekte.
+
+Gut zu wissen:
+
+- gpu-unlock lädt rund 370 MB von NVIDIA und entnimmt daraus nur Firmware für den Unlock. Der installierte Treiber bleibt, seine Version ist dafür egal. Auch der gepatchte Treiber für P2P darf daneben laufen.
+- Freigeschaltet werden nur die Karten, deren PCI-Adresse in der Startoption steht. Andere Karten im Rechner bleiben unberührt.
+- turing-unlock lässt sich zurzeit nicht bauen, weil eine benötigte Datei nicht mehr abrufbar ist (Stand 30.12.2026). gpu-unlock deckt dieselben Karten ab.
+- P2P zwischen zwei Generationen braucht zusätzlich eine gepatchte libcuda. Zwei verschiedene Chips derselben Generation, etwa RTX 5070 Ti und RTX 5060 Ti, lehnt CUDA laut Berichten ab, obwohl der Treiber OK meldet. Der Plan verlinkt die Abhilfe.
+- Die gepatchten P2P-Module werden unter Ubuntu nicht benutzt, solange Module aus den Treiberpaketen unter `updates/dkms` liegen. Die Anleitung des Patches nimmt NVIDIAs eigenen Installer.
 
 ### Prüfen
 

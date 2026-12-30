@@ -6,7 +6,7 @@ use crate::pci::Generation;
 use crate::plan::{PlanError, Step, StepKind};
 use crate::report::*;
 use crate::script::Phase;
-use crate::upstream::Proof;
+use crate::upstream::{P2P_CHIPS_URL, Proof, TURING_INPUTS_URL};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -709,8 +709,8 @@ impl Text for Proof {
             ),
             Self::BuiltOnTestMachine => say!(
                 lang,
-                "Der Bau wurde auf einem Testrechner ausprobiert, die Wirkung auf einer Karte nicht.",
-                "The build was tried on a test machine, the effect on a card was not."
+                "Auf einem Testrechner wurde nur der Bau geprüft: Die Pakete entstehen und das Modul lässt sich übersetzen. Installation, Start, Rückweg und Wirkung auf einer Karte wurden noch nie ausprobiert.",
+                "Only the build was checked on a test machine: the packages are produced and the module compiles. Installation, boot, the way back and the effect on a card were never tried."
             ),
             Self::ConfirmedOnHardware => say!(
                 lang,
@@ -756,8 +756,8 @@ impl Text for StepKind {
             ),
             Self::FetchInputs => say!(
                 lang,
-                "NVIDIA-Dateien herunterladen, die der Bau braucht",
-                "Download the NVIDIA files the build needs"
+                "NVIDIA-Dateien herunterladen, die der Bau braucht (rund 370 MB). Daraus wird nur Firmware für den Unlock entnommen, der installierte Treiber bleibt und darf eine andere Version haben",
+                "Download the NVIDIA files the build needs (about 370 MB). Only firmware for the unlock is taken from them, the installed driver stays and may have another version"
             ),
             Self::CheckInputs { dir } => say!(
                 lang,
@@ -766,8 +766,8 @@ impl Text for StepKind {
             ),
             Self::BuildAndInstall => say!(
                 lang,
-                "Pakete bauen und installieren (fragt selbst nach dem Passwort)",
-                "Build and install the packages (asks for the password itself)"
+                "Pakete bauen und installieren (fragt selbst nach dem Passwort). Dabei entstehen auch die Startabbilder neu. Modul und Firmware kommen hinein, deshalb sollten in /boot je Kernel gut 100 MB frei sein",
+                "Build and install the packages (asks for the password itself). This also rebuilds the initramfs images. Module and firmware go into them, so /boot should have a good 100 MB free per kernel"
             ),
             Self::BuildByHand { url } => say!(
                 lang,
@@ -898,8 +898,8 @@ impl Text for StepKind {
             ),
             Self::BuildPatchedModules { url } => say!(
                 lang,
-                "Die gepatchten Kernelmodule nach der Anleitung bauen und installieren: {url}",
-                "Build and install the patched kernel modules following the instructions: {url}"
+                "Die gepatchten Kernelmodule nach der Anleitung bauen und installieren: {url} Sie landen unter kernel/drivers/video. Bei Ubuntu haben Module unter updates/dkms Vorrang, also auch die aus den Treiberpaketen. Die Anleitung nimmt NVIDIAs eigenen Installer. Danach das Startabbild neu erzeugen und mit „modinfo -F filename nvidia“ prüfen, welches Modul gilt. Bei Secure Boot müssen die Module zusätzlich signiert sein",
+                "Build and install the patched kernel modules following the instructions: {url} They go to kernel/drivers/video. On Ubuntu, modules in updates/dkms take precedence, including those of the driver packages. The instructions use NVIDIA's own installer. Afterwards rebuild the initramfs and check with \"modinfo -F filename nvidia\" which module counts. With Secure Boot the modules must be signed as well"
             ),
             Self::RestoreStockModules => say!(
                 lang,
@@ -925,6 +925,16 @@ impl Text for StepKind {
                 lang,
                 "Ein Muster in beide Richtungen direkt kopieren und jedes Byte vergleichen. Vorher P2P nicht benutzen",
                 "Copy a pattern directly in both directions and compare every byte. Do not use P2P before that"
+            ),
+            Self::FollowProjectDocs { url } if url == TURING_INPUTS_URL => say!(
+                lang,
+                "Achtung, der Bau von turing-unlock scheitert zurzeit: Eine festgelegte NVIDIA-Datei liegt nicht mehr im Archiv von CachyOS (Stand 30.12.2026). gpu-unlock deckt dieselben Karten ab. Nur weitermachen, wenn die Datei wieder abrufbar ist: {url}",
+                "Note that building turing-unlock currently fails: a pinned NVIDIA file is no longer in the CachyOS archive (as of 2026-12-30). gpu-unlock covers the same cards. Only go on if the file is available again: {url}"
+            ),
+            Self::FollowProjectDocs { url } if url == P2P_CHIPS_URL => say!(
+                lang,
+                "Die Karten haben verschiedene Chips derselben Generation. Laut Berichten lehnt CUDA P2P dann ab, obwohl der Treiber OK meldet. Abhilfe je Programm: {url}",
+                "The cards have different chips of the same generation. According to reports CUDA then refuses P2P although the driver says OK. Workaround per program: {url}"
             ),
             Self::FollowProjectDocs { url } => say!(
                 lang,

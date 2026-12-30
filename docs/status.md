@@ -68,7 +68,13 @@ Eine zweite, unabhängige Prüfung am 30. Dezember fand sieben Fehler, darunter 
 
 Die Bibliothek `gpu-unlocker` im Ordner `crates/unlocker` erkennt je Karte, welche Freischaltungen möglich, angefordert oder gemeldet sind, und beschreibt Einrichtung, Prüfung und Rückweg. Andere Programme können sie einbinden. Die Seite „Unlocks“ zeigt Zustand, Hindernisse und den vollständigen Plan. Ohne Fenster geben `dlss-manager --json` und `dlss-manager --plan` dasselbe aus.
 
-Kein Einrichtungsbefehl wurde bisher ausgeführt. Die Befehle stammen aus den Quellen der jeweiligen Projekte. Ob ein Unlock wirkt, zeigt erst eine Messung auf der Karte.
+Installiert und auf einer Karte ausprobiert wurde bisher nichts. Die Befehle stammen aus den Quellen der jeweiligen Projekte. Ein Probebau unter Ubuntu 26.04 mit Kernel 7.0 ergab am 30. Dezember 2026:
+
+- **gpu-unlock:** Download, Prüfsummen, Paketbau und Modul funktionieren mit den Befehlen aus dem Plan.
+- **turing-unlock:** Der Bau scheitert, weil eine festgelegte Datei nicht mehr im Archiv von CachyOS liegt. Der Plan warnt davor.
+- **P2P-Module:** Alle fünf Kernelmodule für Treiber 620.85.02 lassen sich bauen. Der Patch für CUDA ist nur gelesen.
+
+Für Fedora und Arch sind die Befehle weiterhin nur gelesen. Ob ein Unlock wirkt, zeigt erst eine Messung auf der Karte.
 
 ## Paket
 

@@ -68,13 +68,21 @@ e084451db730a6df29d3d74f655749c4d236e3c945f7d94b5205e84318fe2f90  NVIDIA-Linux-x
 /// Reports of failing module builds start with this kernel version.
 pub(crate) const GPU_UNLOCK_BROKEN_FROM_KERNEL: (u32, u32) = (7, 4);
 
-/// How far the commands in this file have been tried out.
+/// How far the commands in this file have been tried out, unless a plan says
+/// otherwise in [`crate::Plan::proof`].
 pub const PROOF: Proof = Proof::ReadFromUpstreamSources;
 
 pub const P2P_DRIVER_VERSION: &str = "620.85.02";
 pub const P2P_URL: &str = "https://github.com/aikitoria/open-gpu-kernel-modules/tree/620.85.02-p2p";
 pub const P2P_GUIDE_URL: &str =
     "https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus";
+/// CUDA refuses P2P between two chips of one generation although the driver says
+/// OK. Outside reports: RTX 5070 Ti with RTX 5060 Ti on driver 620.85.02, and
+/// different RTX 30 chips. The README of the patch only names pairs of one chip.
+pub(crate) const P2P_CHIPS_URL: &str = "https://github.com/Cinderella-Man/how-to-enable-p2p-on-nvidia-gpus/blob/main/docs/procedure.md#t5-cuda-and-the-integrity-test";
+/// Names the nvidia-utils package that every packaging of turing-unlock needs.
+/// Its address answered with a web page instead of the file on 2026-12-30.
+pub(crate) const TURING_INPUTS_URL: &str = "https://github.com/nlzy/turing-unlock/blob/417f333263ff169e8f449c931b70db9dfd7b8ef4/firmware/artifacts-610.43.03.json";
 /// How Resizable BAR is switched on in the firmware, and which cards need a new
 /// video BIOS for it.
 pub const BAR_URL: &str =
@@ -164,6 +172,15 @@ impl Unlocker {
     /// turing-unlock was only run on a TU102 card by its author.
     pub(crate) fn tested_upstream(self, device: u16) -> bool {
         self == Self::GpuUnlock || chip_of(device).is_some_and(|c| c.name == "TU102")
+    }
+
+    /// Built on Ubuntu 26.04 with kernel 7.0 at the pinned commit: download,
+    /// checksums, both packages and the module. Nothing was installed.
+    pub(crate) fn proof(self, family: Family) -> Proof {
+        match (self, family) {
+            (Self::GpuUnlock, Family::Debian) => Proof::BuiltOnTestMachine,
+            _ => PROOF,
+        }
     }
 
     pub(crate) fn packages(self) -> [String; 2] {

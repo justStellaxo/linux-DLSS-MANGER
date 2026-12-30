@@ -278,7 +278,7 @@ pub fn plan(report: &Report, request: &PlanRequest) -> Result<Plan, PlanError> {
         }
         PlanTarget::P2p { a, b } => {
             let pair = report.pair(a, b).ok_or(PlanError::UnknownPair)?;
-            p2p(&mut plan, pair)?;
+            p2p(&mut plan, report, pair)?;
         }
     }
     Ok(plan)
@@ -312,7 +312,7 @@ pub fn verify_steps(report: &Report, target: &PlanTarget) -> Result<Vec<Step>, P
             }
             let route = route(P2pRouteId::PatchedOpenModules).ok_or(PlanError::UnknownUnlock)?;
             refuse(&route.availability)?;
-            p2p_checks(pair, true)
+            p2p_checks(report, pair, true)
         }
     }
 }
@@ -518,6 +518,12 @@ impl Module<'_> {
         let dir = format!("{base}/{}-{short}", upstream.name);
         let steps = &mut plan.steps;
         let user = Privilege::User;
+        if self.unlocker == Unlocker::TuringUnlock {
+            // First, so that nothing is installed for a build that cannot work.
+            steps.push(by_hand(StepKind::FollowProjectDocs {
+                url: TURING_INPUTS_URL.into(),
+            }));
+        }
         if let Some(argv) = build_tools(family, &host.kernel) {
             steps.push(run(StepKind::InstallBuildTools, Privilege::Root, &argv));
         }
@@ -565,6 +571,7 @@ impl Module<'_> {
             build.push(variable);
         }
         steps.push(run(StepKind::BuildAndInstall, Privilege::AsksItself, &build).cwd(&dir));
+        plan.proof = self.unlocker.proof(family);
         let check = ["modinfo", "-F", "version", self.unlocker.module()];
         steps.push(run(StepKind::CheckModuleBuilt, user, &check));
         Ok(())
@@ -794,7 +801,15 @@ fn nvdriver(plan: &mut Plan) {
     plan.undo.push(docs);
 }
 
-fn p2p_checks(pair: &Pair, enabled: bool) -> Result<Vec<Step>, PlanError> {
+/// Two known chips of one generation that are not the same.
+fn different_chips(report: &Report, pair: &Pair) -> bool {
+    let (Some(a), Some(b)) = (report.card(&pair.a), report.card(&pair.b)) else {
+        return false;
+    };
+    a.generation == b.generation && a.chip.is_some() && b.chip.is_some() && a.chip != b.chip
+}
+
+fn p2p_checks(report: &Report, pair: &Pair, enabled: bool) -> Result<Vec<Step>, PlanError> {
     let user = Privilege::User;
     let mut steps = vec![run(StepKind::CheckAllCards, user, &["nvidia-smi", "-L"])];
     if enabled {
@@ -808,12 +823,17 @@ fn p2p_checks(pair: &Pair, enabled: bool) -> Result<Vec<Step>, PlanError> {
         steps.push(run(StepKind::CheckP2pMatrix, user, &argv));
     }
     if enabled {
+        if different_chips(report, pair) {
+            steps.push(by_hand(StepKind::FollowProjectDocs {
+                url: P2P_CHIPS_URL.into(),
+            }));
+        }
         steps.push(by_hand(StepKind::CheckP2pData));
     }
     Ok(steps)
 }
 
-fn p2p(plan: &mut Plan, pair: &Pair) -> Result<(), PlanError> {
+fn p2p(plan: &mut Plan, report: &Report, pair: &Pair) -> Result<(), PlanError> {
     let route = |id| pair.routes.iter().find(|r| r.id == id);
     let enable = matches!(plan.request.action, Action::Enable { .. });
     if let Some(route) = route(P2pRouteId::Nvdriver).filter(|r| r.availability.is_yes()) {
@@ -881,7 +901,7 @@ fn p2p(plan: &mut Plan, pair: &Pair) -> Result<(), PlanError> {
     }
     back.push(reboot());
 
-    plan.verify = p2p_checks(pair, enable)?;
+    plan.verify = p2p_checks(report, pair, enable)?;
     if enable {
         (plan.steps, plan.undo) = (forward, back);
     } else {

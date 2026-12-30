@@ -192,7 +192,7 @@ impl Manager {
                 }
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .id_salt(self.page)
+                    .id_salt((self.page, self.unlocks.scroll_id()))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         match self.page {

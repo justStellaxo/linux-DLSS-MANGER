@@ -18,6 +18,9 @@ pub(super) struct Unlocks {
     busy: bool,
     source_dir: String,
     path: OsString,
+    /// Counts opened plans and started scripts, see `scroll_id`.
+    opened: usize,
+    started: usize,
 }
 
 /// The opened plan. It is computed anew from the current report each time.
@@ -46,8 +49,18 @@ impl Unlocks {
             busy: false,
             source_dir: setup::source_dir(root),
             path: std::env::var_os("PATH").unwrap_or_default(),
+            opened: 0,
+            started: 0,
         };
         (page, message)
+    }
+    /// A plan opens at its top, where the risks are, and so does the list after
+    /// a script was started. Going back keeps the place in the list.
+    pub fn scroll_id(&self) -> (bool, usize) {
+        match self.view {
+            Some(_) => (true, self.opened),
+            None => (false, self.started),
+        }
     }
     pub fn has_open_checks(&self) -> bool {
         !self.pending.is_empty()
@@ -149,8 +162,14 @@ fn state_of(report: &Report, target: &PlanTarget) -> Option<String> {
     }
 }
 
+/// Boxes and circles are hardly visible on a card without an outline.
+fn outline_choices(ui: &mut Ui) {
+    let line = egui::Stroke::new(1., Color32::from_rgb(125, 140, 151));
+    ui.visuals_mut().widgets.inactive.bg_stroke = line;
+}
+
 /// The two buttons. Returns the view to open.
-fn buttons(ui: &mut Ui, report: &Report, target: PlanTarget, on: bool) -> Option<View> {
+fn buttons(ui: &mut Ui, report: &Report, target: PlanTarget, worked: bool) -> Option<View> {
     let (set_up, take_back) = setup::offers(report, &target);
     let mut chosen = None;
     if set_up || take_back {
@@ -167,8 +186,8 @@ fn buttons(ui: &mut Ui, report: &Report, target: PlanTarget, on: bool) -> Option
         title: title_of(report, &target),
         target,
         enable,
-        // After a trial the next step is the permanent setup.
-        trial: !on,
+        // After a trial that worked the next step is the permanent setup.
+        trial: !worked,
         remove_packages: true,
         confirmed: None,
     })
@@ -201,7 +220,8 @@ fn unlock_block(ui: &mut Ui, report: &Report, card: &Card, unlock: &Unlock) -> O
             pci: card.pci.clone(),
             id: unlock.id,
         };
-        opened = buttons(ui, report, target, setup::switched_on(&unlock.state));
+        let worked = matches!(unlock.state, State::Reported | State::Measured { .. });
+        opened = buttons(ui, report, target, worked);
     });
     opened
 }
@@ -501,6 +521,7 @@ impl View {
     }
 
     fn options(&mut self, ui: &mut Ui) {
+        outline_choices(ui);
         if self.enable {
             ui.radio_value(&mut self.trial, true, "Probelauf (empfohlen)");
             ui.label("Der Unlock gilt nur für einen einzigen Start. Du trägst die Option einmal von Hand im Startmenü ein, und nach dem nächsten Neustart ist sie wieder weg.");
@@ -579,13 +600,14 @@ impl View {
             ui.heading("Ausführen");
             ui.label("Das Skript läuft in deinem Terminal, hält bei jedem Handgriff an und fragt selbst nach dem Passwort. Den Neustart machst du selbst.");
             let mut read = self.confirmed.as_ref() == Some(&plan);
-            if ui
-                .checkbox(
-                    &mut read,
-                    "Ich habe die Risiken gelesen und will es trotzdem machen",
-                )
-                .changed()
-            {
+            let changed = ui
+                .scope(|ui| {
+                    outline_choices(ui);
+                    let text = "Ich habe die Risiken gelesen und will es trotzdem machen";
+                    ui.checkbox(&mut read, text).changed()
+                })
+                .inner;
+            if changed {
                 self.confirmed = read.then(|| plan.clone());
             }
             ui.horizontal_wrapped(|ui| {
@@ -772,6 +794,7 @@ impl Manager {
         }
         if opened.is_some() {
             self.unlocks.view = opened;
+            self.unlocks.opened += 1;
         }
     }
 
@@ -824,6 +847,7 @@ impl Manager {
                     self.unlocks.pending.retain(|p| p.target != pending.target);
                     self.unlocks.pending.push(*pending);
                     self.unlocks.view = None;
+                    self.unlocks.started += 1;
                     self.save_pending();
                 }
             }
@@ -1118,6 +1142,19 @@ mod tests {
         page.click("Geprüft, abschließen", 0);
         assert!(!page.text().contains("Einrichtung prüfen"));
         assert!(setup::load_pending(&page.app.root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_plan_opens_at_its_top_and_the_list_keeps_its_place() {
+        let mut page = Page::new(&Machine::example());
+        let list = page.app.unlocks.scroll_id();
+        page.click("Einrichten …", 0);
+        let plan = page.app.unlocks.scroll_id();
+        assert_ne!(plan, list);
+        page.click("Zurück zur Übersicht", 0);
+        assert_eq!(page.app.unlocks.scroll_id(), list);
+        page.click("Einrichten …", 1);
+        assert_ne!(page.app.unlocks.scroll_id(), plan);
     }
 
     #[test]

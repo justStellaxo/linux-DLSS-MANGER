@@ -57,7 +57,7 @@ pub fn time(seconds: u64) -> String {
 
 pub fn evidence(item: &Evidence) -> String {
     let time = item.time.map_or("ohne Zeitangabe".into(), time);
-    format!("{} · {time}\n{}", de(&item.source), item.raw)
+    format!("{} · {time} · {}", de(&item.source), item.raw)
 }
 
 pub fn card(card: &Card) -> String {

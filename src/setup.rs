@@ -80,7 +80,7 @@ pub fn undo_script(
 }
 
 /// Whether something asks for the unlock or shows it, whatever the outcome.
-pub fn switched_on(state: &State) -> bool {
+fn switched_on(state: &State) -> bool {
     matches!(
         state,
         State::Requested

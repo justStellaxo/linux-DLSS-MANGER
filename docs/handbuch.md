@@ -99,7 +99,7 @@ Native Spiele nutzen `libnvidia-ngx-dlss.so`, `libnvidia-ngx-dlssd.so` und `libn
 - Die App prüft Aufbau, Name und Version. NVIDIA schützt diese Dateien mit einem eigenen Verfahren und hat keine Prüfung dafür veröffentlicht. Im Katalog steht deshalb „nicht prüfbar“, und du gibst die Datei selbst frei. Auch nach dem Laden von NVIDIAs GitHub-Seite.
 - Dateien ohne NVIDIAs Signaturabschnitt nimmt die App nicht an, weil Spiele sie nicht laden. Das betrifft zum Beispiel Version 310.6.0.
 - Entfernt ein Spielupdate die alte Bibliothek, lässt die App die hinzugefügte liegen, damit dem Spiel nichts fehlt.
-- Ob die neue Version läuft, zeigt die Startoption `__NGX_SHOW_INDICATOR=1024 %command%`. Sie blendet laut NVIDIA Version und Modus im Spiel ein.
+- Ob die neue Version läuft, zeigt die Profiloption **DLSS-Anzeige**. Sie setzt bei nativen Spielen `__NGX_SHOW_INDICATOR=1024`, wie NVIDIA es beschreibt.
 
 `nvngx_dlssnr.dll` für DLSS Neural Rendering zeigt die App nur mit Version an. NVIDIA nennt bisher kein Spiel, das die Technik nutzt, und veröffentlicht die Datei nicht zum Austausch.
 

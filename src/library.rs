@@ -8,7 +8,7 @@ use std::{
 
 mod anticheat;
 mod launchers;
-mod root;
+pub(crate) mod root;
 mod runner;
 mod scan;
 mod steam;
@@ -16,7 +16,7 @@ pub mod vdf;
 pub use root::home;
 pub use runner::{Runner, RunnerKind, from_command};
 pub use scan::{Finding, Inventory, SHOWN, inventory, inventory_confirmed};
-pub use steam::{FOLDERS as STEAM, Package, Steam, SteamUpdate};
+pub use steam::{FOLDERS as STEAM, Installed, Package, Steam, SteamUpdate};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -89,11 +89,13 @@ pub fn open_regular(path: &Path) -> std::io::Result<fs::File> {
         Err(std::io::Error::other("Keine reguläre Datei"))
     }
 }
-/// Update state from the Steam manifest, without a search of the folder.
+/// What Steam has written down about a game, without a search of the folder.
+pub fn installed(root: &Path) -> Option<Installed> {
+    let home = root::home();
+    steam::installed(&root::locate(root, &home).root, &home)
+}
 pub fn update(root: &Path) -> SteamUpdate {
-    steam::installed(&root::locate(root, &root::home()).root)
-        .map(|i| i.update)
-        .unwrap_or_default()
+    installed(root).map(|i| i.update).unwrap_or_default()
 }
 pub fn read_bytes(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut data = Vec::new();
@@ -110,19 +112,16 @@ pub fn read_text(path: &Path, max: u64) -> Option<String> {
 
 pub fn discover(manual: Vec<PathBuf>) -> Vec<Game> {
     let mut out = Vec::new();
-    if let Some(base) = directories::BaseDirs::new() {
-        let home = base.home_dir().canonicalize();
-        let home = home.as_deref().unwrap_or(base.home_dir());
-        let mut seen = std::collections::BTreeSet::new();
-        for (rel, package) in STEAM {
-            if let Ok(dir) = home.join(rel).canonicalize()
-                && seen.insert(dir.clone())
-            {
-                steam::games(&dir, package, home, &mut out)
-            }
+    let home = root::home();
+    let mut seen = std::collections::BTreeSet::new();
+    for (rel, package) in STEAM {
+        if let Ok(dir) = home.join(rel).canonicalize()
+            && seen.insert(dir.clone())
+        {
+            steam::games(&dir, package, &home, &mut out)
         }
-        launchers::games(home, &mut out);
     }
+    launchers::games(&home, &mut out);
     out.extend(manual.into_iter().map(Game::folder));
     // Shortcuts often repeat a game that its own launcher describes better.
     out.sort_by_key(|g| g.shortcut.is_some());

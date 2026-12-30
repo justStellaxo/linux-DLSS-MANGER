@@ -7,8 +7,9 @@ use super::{
 use crate::flatpak;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
 };
 
 /// From `StateFlags` in the app manifest.
@@ -91,57 +92,124 @@ pub struct Steam {
     pub added: bool,
 }
 
+#[derive(Default)]
 pub struct Installed {
-    pub apps: Vec<u32>,
+    /// Build of each app whose manifest names the folder. Empty if there is no such manifest.
+    pub builds: BTreeMap<u32, u64>,
     pub update: SteamUpdate,
     pub prefixes: Vec<PathBuf>,
 }
-/// Reads the current manifests for a folder below `steamapps/common`.
-pub fn installed(root: &Path) -> Option<Installed> {
+impl Installed {
+    fn read(&mut self, steamapps: &Path, folder: &str) {
+        for file in entries(steamapps) {
+            let name = folder_name(&file);
+            let Some(id) = name
+                .strip_prefix("appmanifest_")
+                .and_then(|s| s.strip_suffix(".acf"))
+                .and_then(|s| s.parse().ok())
+            else {
+                continue;
+            };
+            let Some(text) = read_text(&file, 4 << 20) else {
+                continue;
+            };
+            let all = vdf::fields(&text);
+            let get = |key: &str| {
+                all.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v)
+            };
+            if !get("installdir").is_some_and(|d| d.to_lowercase() == folder.to_lowercase()) {
+                continue;
+            }
+            let build = get("buildid").and_then(|v| v.parse().ok());
+            self.builds.insert(id, build.unwrap_or_default());
+            if let Some(flags) = get("StateFlags").and_then(|v| v.parse().ok()) {
+                self.update = self.update.max(SteamUpdate::from_flags(flags))
+            }
+            let prefix = steamapps.join(format!("compatdata/{id}/pfx"));
+            if prefix.is_dir() {
+                self.prefixes.push(prefix)
+            }
+        }
+    }
+}
+/// Libraries of one Steam installation, with the paths they have here.
+fn libraries(steam: &Path, package: Package, home: &Path) -> Vec<PathBuf> {
+    let mut libs: Vec<_> = steamlocate::SteamDir::from_dir(steam)
+        .and_then(|s| s.library_paths())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| match package {
+            // Steam writes down the paths that it sees itself.
+            Package::Flatpak => flatpak::outside(home, &p),
+            _ => p,
+        })
+        .filter(|p| p.join("steamapps").is_dir())
+        .collect();
+    if libs.is_empty() {
+        libs.push(steam.into())
+    }
+    libs
+}
+/// The entries in `steamapps/common` of all libraries that lead to one of these folders, even
+/// through links: the folder, the `steamapps` folder and the name of the entry.
+fn linked(folders: &[&Path], home: &Path) -> Vec<(PathBuf, PathBuf, String)> {
+    let id = |p: &Path| p.metadata().ok().map(|m| (m.dev(), m.ino()));
+    let known: Vec<_> = folders.iter().filter_map(|p| Some((*p, id(p)?))).collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (rel, package) in FOLDERS {
+        let Ok(steam) = home.join(rel).canonicalize() else {
+            continue;
+        };
+        for lib in libraries(&steam, package, home) {
+            let steamapps = lib.join("steamapps");
+            if known.is_empty() || !steamapps.canonicalize().is_ok_and(|p| seen.insert(p)) {
+                continue;
+            }
+            for entry in entries(&steamapps.join("common")) {
+                let Some(found) = id(&entry) else { continue };
+                if let Some((folder, _)) = known.iter().find(|(_, own)| *own == found) {
+                    let name = folder_name(&entry);
+                    out.push((folder.to_path_buf(), steamapps.clone(), name))
+                }
+            }
+        }
+    }
+    out
+}
+fn direct(root: &Path) -> Option<(&Path, String)> {
     let common = root.parent()?;
     let steamapps = common.parent()?;
-    if !common.file_name()?.eq_ignore_ascii_case("common")
-        || !steamapps.file_name()?.eq_ignore_ascii_case("steamapps")
-    {
+    (common.file_name()?.eq_ignore_ascii_case("common")
+        && steamapps.file_name()?.eq_ignore_ascii_case("steamapps"))
+    .then(|| (steamapps, folder_name(root)))
+}
+/// The game folder around `start` if a library only links to it.
+pub fn linked_root(start: &Path, home: &Path) -> Option<PathBuf> {
+    let own = start.ancestors().take_while(|p| !root::hard(p, home));
+    let own: Vec<_> = own.collect();
+    if own.iter().any(|p| direct(p).is_some()) {
         return None;
     }
-    let folder = root.file_name()?.to_string_lossy();
-    let mut out = Installed {
-        apps: vec![],
-        update: SteamUpdate::Unknown,
-        prefixes: vec![],
-    };
-    for file in entries(steamapps) {
-        let name = file.file_name()?.to_string_lossy().into_owned();
-        let Some(id) = name
-            .strip_prefix("appmanifest_")
-            .and_then(|s| s.strip_suffix(".acf"))
-            .and_then(|s| s.parse().ok())
-        else {
-            continue;
-        };
-        let Some(text) = read_text(&file, 4 << 20) else {
-            continue;
-        };
-        let all = vdf::fields(&text);
-        let get = |key: &str| {
-            all.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                .map(|(_, v)| v)
-        };
-        if !get("installdir").is_some_and(|d| d.to_lowercase() == folder.to_lowercase()) {
-            continue;
-        }
-        out.apps.push(id);
-        if let Some(flags) = get("StateFlags").and_then(|v| v.parse().ok()) {
-            out.update = out.update.max(SteamUpdate::from_flags(flags))
-        }
-        let prefix = steamapps.join(format!("compatdata/{id}/pfx"));
-        if prefix.is_dir() {
-            out.prefixes.push(prefix)
-        }
+    linked(&own, home).into_iter().next().map(|(root, ..)| root)
+}
+/// Reads the current manifests for a game folder. `None` if it is in no Steam library.
+pub fn installed(root: &Path, home: &Path) -> Option<Installed> {
+    let mut out = Installed::default();
+    let own = direct(root);
+    if let Some((steamapps, name)) = &own {
+        out.read(steamapps, name);
     }
-    Some(out)
+    if !out.builds.is_empty() {
+        return Some(out);
+    }
+    let links = linked(&[root], home);
+    for (_, steamapps, name) in &links {
+        out.read(steamapps, name)
+    }
+    (own.is_some() || !links.is_empty()).then_some(out)
 }
 
 /// Runtimes and tools that Steam installs next to the games.
@@ -262,18 +330,11 @@ pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
         Package::Flatpak => flatpak::outside(home, path),
         _ => path.to_owned(),
     };
-    let mut libs: Vec<_> = s
-        .library_paths()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| steamlocate::Library::from_dir(&see(&p)).ok())
+    let folders = libraries(steam, package, home);
+    let libs: Vec<_> = folders
+        .iter()
+        .filter_map(|p| steamlocate::Library::from_dir(p).ok())
         .collect();
-    if libs.is_empty()
-        && let Ok(lib) = steamlocate::Library::from_dir(steam)
-    {
-        libs.push(lib)
-    }
-    let folders: Vec<_> = libs.iter().map(|l| l.path().to_owned()).collect();
     let tools = Tools::new(steam, &folders);
     for lib in libs {
         for id in lib.app_ids() {
@@ -283,14 +344,17 @@ pub fn games(steam: &Path, package: Package, home: &Path, out: &mut Vec<Game>) {
             }
             let Some(Ok(a)) = lib.app(*id) else { continue };
             let root = lib.resolve_app_dir(&a);
-            if !root.is_dir()
-                || !root.canonicalize().is_ok_and(|p| {
-                    lib.path()
-                        .join("steamapps/common")
-                        .canonicalize()
-                        .is_ok_and(|dir| p.starts_with(&dir) && p != dir)
-                })
-            {
+            let plain = matches!(
+                Path::new(&a.install_dir).components().collect::<Vec<_>>()[..],
+                [Component::Normal(_)]
+            );
+            // The entry itself may be a link to another place, but not to a folder of many things.
+            let own = root.canonicalize().is_ok_and(|p| {
+                let common = lib.path().join("steamapps/common").canonicalize();
+                common.is_ok_and(|dir| p != dir && (plain || p.starts_with(&dir)))
+                    && !root::hard(&p, home)
+            });
+            if !root.is_dir() || !own {
                 continue;
             }
             let name = a.name.unwrap_or(a.install_dir);

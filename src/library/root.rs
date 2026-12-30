@@ -1,4 +1,5 @@
 //! Finds the folder a game was probably installed to, starting from any folder inside it.
+use super::steam;
 use std::{
     fs,
     os::unix::fs::MetadataExt,
@@ -87,7 +88,7 @@ fn drive(p: &Path) -> bool {
     )
 }
 /// Never searched and never passed.
-fn hard(p: &Path, home: &Path) -> bool {
+pub(super) fn hard(p: &Path, home: &Path) -> bool {
     let Some(parent) = p.parent() else {
         return true;
     };
@@ -174,7 +175,16 @@ fn store_files(p: &Path) -> bool {
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the home folder in tests of this thread.
+    pub static HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
 pub fn home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(home) = HOME.with_borrow(Clone::clone) {
+        return home;
+    }
     let home = directories::BaseDirs::new()
         .map(|b| b.home_dir().to_owned())
         .unwrap_or_else(|| "/".into());
@@ -190,6 +200,14 @@ pub fn locate(start: &Path, home: &Path) -> Located {
     let Ok(start) = start.canonicalize() else {
         return guess(start);
     };
+    if let Some(root) = steam::linked_root(&start, home) {
+        return Located {
+            region: root.clone(),
+            root,
+            above: None,
+            certain: true,
+        };
+    }
     if boundary(&start, home) {
         return guess(&start);
     }

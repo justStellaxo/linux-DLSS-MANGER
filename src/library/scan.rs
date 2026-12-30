@@ -4,6 +4,7 @@ use super::{
     steam::{self, SteamUpdate},
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -26,6 +27,7 @@ enum Gap {
     TooMany,
     LinkedFolder,
     LinkedFile,
+    NoManifest,
 }
 impl Gap {
     /// What is wrong and what helps.
@@ -51,6 +53,10 @@ impl Gap {
                 "DLSS-Datei ist eine Verknüpfung oder Sonderdatei",
                 "Lösung: An dieser Stelle muss die Datei selbst liegen. Meist genügt es, die Verknüpfung zu löschen und im Launcher die Spieldateien prüfen zu lassen.",
             ),
+            Self::NoManifest => (
+                "Der Ordner liegt in einer Steam-Bibliothek, aber Steam führt dafür kein Spiel. Ob es geschützt ist oder gerade aktualisiert wird, ist deshalb unklar",
+                "Lösung: In Steam nachsehen, ob das Spiel installiert ist, und Steam einmal ganz neu starten. Danach „Neu prüfen“ wählen. Gehört das Spiel nicht zu Steam, seinen Ordner aus „steamapps/common“ herausnehmen.",
+            ),
         }
     }
 }
@@ -73,6 +79,8 @@ pub struct Inventory {
     /// Hints that do not block, for example VAC.
     pub notes: Vec<String>,
     pub update: SteamUpdate,
+    /// Steam's numbers of the game and the installed builds.
+    pub steam: BTreeMap<u32, u64>,
     /// Most likely installation folder. May lie above the searched folder.
     pub game_root: PathBuf,
     /// `game_root` is a guess. The surrounding folders were searched as well.
@@ -302,10 +310,13 @@ pub(super) fn scan(game: &Path, home: &Path, confirmed: bool, limit: usize) -> I
     if let Some(above) = &place.above {
         inv.shallow(above, " direkt über dem Spielordner")
     }
-    if let Some(info) = steam::installed(&place.root) {
+    if let Some(info) = steam::installed(&place.root, home) {
         inv.update = info.update;
-        for id in info.apps {
-            for (vendor, note) in anticheat::app(id) {
+        if info.builds.is_empty() {
+            inv.gap(&place.root, Gap::NoManifest)
+        }
+        for id in info.builds.keys() {
+            for (vendor, note) in anticheat::app(*id) {
                 match note {
                     Some(rule) => inv.notes.push(format!("{}: {}", rule.vendor, rule.text)),
                     None => inv.block(vendor, &place.root, format!(
@@ -325,6 +336,7 @@ pub(super) fn scan(game: &Path, home: &Path, confirmed: bool, limit: usize) -> I
                 inv.shallow(&prefix.join("drive_c").join(dir), " im Proton-Prefix")
             }
         }
+        inv.steam = info.builds
     }
     inv.root_uncertain = !place.certain && !confirmed;
     inv.game_root = place.root;

@@ -1,0 +1,186 @@
+//! What must not happen to the game's own files, across everything from the swap to the start.
+use super::*;
+use crate::{activation, catalog::Item, library::root::HOME, profile::Profile, testpe::dll};
+use std::{fs, os::unix::fs::symlink, time::Instant};
+
+const NAME: &str = library::NAMES[0];
+const PROTECTED: u32 = 553850;
+struct World {
+    _tmp: tempfile::TempDir,
+    base: PathBuf,
+    data: PathBuf,
+    /// Two versions that are in the catalog.
+    new: [Item; 2],
+}
+fn world() -> World {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let data = base.join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(base.join("home")).unwrap();
+    HOME.set(Some(base.join("home")));
+    let put = |v| catalog::put(&data, 0, &dll(NAME, [310, v, 0, 0], b""), "Test").unwrap();
+    World {
+        new: [put(1), put(2)],
+        _tmp: tmp,
+        base,
+        data,
+    }
+}
+fn version(root: &Path) -> String {
+    catalog::read(&root.join(NAME)).unwrap().1.version
+}
+fn write(root: &Path, major: u16) {
+    fs::create_dir_all(root).unwrap();
+    fs::write(root.join(NAME), dll(NAME, [major, 7, 0, 0], b"")).unwrap()
+}
+#[track_caller]
+fn fails<T>(result: Result<T>, reason: &str) -> String {
+    let e = format!("{:#}", result.err().expect("Es gab keinen Fehler"));
+    assert!(e.contains(reason), "{e}");
+    e
+}
+impl World {
+    /// A game folder with the version 3.7.
+    fn game(&self, root: &str) -> PathBuf {
+        let root = self.base.join(root);
+        write(&root, 3);
+        root
+    }
+    /// A Steam library that Steam knows, like the ones on other drives.
+    fn library(&self, name: &str) -> PathBuf {
+        let lib = self.base.join(name);
+        fs::create_dir_all(lib.join("steamapps")).unwrap();
+        let steam = self.base.join("home/.local/share/Steam/steamapps");
+        fs::create_dir_all(&steam).unwrap();
+        let file = steam.join("libraryfolders.vdf");
+        let known = fs::read_to_string(&file).unwrap_or(r#""libraryfolders" { }"#.into());
+        let n = known.matches("path").count();
+        let new = format!(r#""{n}" {{ "path" "{}" }} }}"#, lib.display());
+        fs::write(&file, known.strip_suffix('}').unwrap().to_owned() + &new).unwrap();
+        lib.join("steamapps")
+    }
+    fn pin(&self, root: &Path, n: usize) -> Profile {
+        let mut p = Profile::default();
+        p.dlls.insert(root.join(NAME), self.new[n].sha.clone());
+        p
+    }
+    fn activate(&self, root: &Path, name: &str, p: &Profile) -> Result<String> {
+        let book = Book::open(&self.data, root)?;
+        let known = book.profiles.get(name);
+        activation::activate(&self.data, root, name, p, known, &Runner::default())
+    }
+    /// Swaps in the version `n`.
+    fn swap(&self, root: &Path, n: usize) {
+        self.activate(root, &format!("Neu {n}"), &self.pin(root, n))
+            .unwrap();
+    }
+    fn back(&self, root: &Path) -> Result<String> {
+        self.activate(root, "Leer", &Profile::default())
+    }
+    fn start(&self, root: &Path) -> Result<Start> {
+        let mut start = Start::default();
+        let runner = |_: &Path| Runner::default();
+        prepare(&self.data, &profile::id(root), &mut start, |_| true, runner)?;
+        Ok(start)
+    }
+}
+fn manifest(steamapps: &Path, id: u32, folder: &str, flags: u32, build: u32) {
+    let text = format!(
+        r#""AppState" {{ "appid" "{id}" "name" "{folder}" "installdir" "{folder}" "StateFlags" "{flags}" "buildid" "{build}" }}"#
+    );
+    fs::write(steamapps.join(format!("appmanifest_{id}.acf")), text).unwrap()
+}
+
+#[test]
+fn steam_games_behind_links_are_recognised() {
+    // The folder of all games is a link.
+    let t = world();
+    let apps = t.library("Lib");
+    let root = t.game("Platte/Ablage/Demo");
+    symlink(t.base.join("Platte/Ablage"), apps.join("common")).unwrap();
+    // Only the game folder is a link.
+    let other = t.library("Zwei");
+    let single = t.game("SSD/Spiele/Einzeln/bin");
+    let single = single.parent().unwrap();
+    fs::create_dir(other.join("common")).unwrap();
+    symlink(single, other.join("common/Einzeln")).unwrap();
+    for (apps, root, folder) in [(&apps, root.as_path(), "Demo"), (&other, single, "Einzeln")] {
+        let state = |id, flags| {
+            let _ = fs::remove_file(apps.join("appmanifest_42.acf"));
+            manifest(apps, id, folder, flags, 7);
+            library::inventory(root)
+        };
+        let inv = state(42, 1026);
+        assert_eq!((inv.update, inv.steam[&42]), (SteamUpdate::Running, 7));
+        assert!(!inv.incomplete && inv.protected.is_empty() && inv.game_root == root);
+        let games = library::discover(vec![]);
+        assert!(games.iter().any(|g| g.root == root && g.steam.is_some()));
+        let inv = state(PROTECTED, 4);
+        assert_eq!(inv.protected, ["nProtect GameGuard"]);
+        fs::remove_file(apps.join(format!("appmanifest_{PROTECTED}.acf"))).unwrap();
+        // Certainly from Steam, but what it says about the game is unknown.
+        let inv = library::inventory(root);
+        assert!(inv.incomplete && inv.reasons()[0].contains("Steam führt dafür kein Spiel"));
+    }
+    // A program folder inside leads to the same answer.
+    manifest(&other, PROTECTED, "Einzeln", 4, 7);
+    let inv = library::inventory(&single.join("bin"));
+    assert_eq!((inv.protected.len(), inv.game_root.as_path()), (1, single));
+    manifest(&apps, 42, "Demo", 4, 7);
+    let p = t.pin(&root, 0);
+    t.activate(&root, "Neu", &p).unwrap();
+    manifest(&apps, 42, "Demo", 1026, 7);
+    fails(t.start(&root), "Steam ändert gerade");
+    manifest(&apps, 42, "Demo", 4, 7);
+    manifest(&apps, PROTECTED, "Demo", 4, 7);
+    fails(t.start(&root), "Anti-Cheat");
+    // Games next to Steam have nothing to do with it.
+    let free = t.game("Spiele/Frei");
+    let inv = library::inventory(&free);
+    assert!(!inv.incomplete && inv.steam.is_empty());
+}
+#[test]
+fn flatpak_steam_and_its_linked_games_are_recognised() {
+    let t = world();
+    let home = t.base.join("home");
+    let apps = flatpak::private(&home).join(".local/share/Steam/steamapps");
+    fs::create_dir_all(&apps).unwrap();
+    let root = t.game("Platte/Demo");
+    symlink(t.base.join("Platte"), apps.join("common")).unwrap();
+    // Inside of the sandbox the library has the path of a Steam without one.
+    let inside = home.join(".local/share/Steam");
+    let list = format!(
+        r#""libraryfolders" {{ "0" {{ "path" "{}" }} }}"#,
+        inside.display()
+    );
+    fs::write(apps.join("libraryfolders.vdf"), list).unwrap();
+    manifest(&apps, PROTECTED, "Demo", 1026, 7);
+    let inv = library::inventory(&root);
+    assert_eq!(inv.protected, ["nProtect GameGuard"]);
+    assert_eq!(inv.update, SteamUpdate::Running);
+    let games = library::discover(vec![]);
+    assert!(games.iter().any(|g| g.root == root && g.sandboxed()));
+}
+#[test]
+#[ignore = "Measures the search for a manifest in large libraries"]
+fn manifest_search_is_quick() {
+    let t = world();
+    for n in 0..6 {
+        let apps = t.library(&format!("Lib {n}"));
+        for g in 0..300 {
+            fs::create_dir_all(apps.join(format!("common/Spiel {g}"))).unwrap();
+            manifest(&apps, 1000 * n + g, &format!("Spiel {g}"), 4, 1);
+        }
+    }
+    for root in [
+        t.game("Spiele/Frei"),
+        t.base.join("Lib 5/steamapps/common/Spiel 7"),
+    ] {
+        let start = Instant::now();
+        for _ in 0..20 {
+            library::update(&root);
+        }
+        println!("{}: {:?}", root.display(), start.elapsed() / 20);
+    }
+}

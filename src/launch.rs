@@ -396,6 +396,8 @@ pub fn run(data: Result<PathBuf>, key: &str, args: Vec<OsString>) {
 }
 
 #[cfg(test)]
+mod safety;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{catalog::Item, confirm, profile::Profile, swap::Change, testpe::dll};

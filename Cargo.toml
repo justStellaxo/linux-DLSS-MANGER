@@ -18,13 +18,22 @@ rfd = "0.18"
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Reads the DER structures of signatures. Certificates and signatures are checked by rustls-webpki.
+der = { version = "0.8", default-features = false }
 sha2 = "0.10"
+# Certificate checks. Both are already part of the build through ureq.
+pki-types = { package = "rustls-pki-types", version = "1", features = ["std"] }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc", "ring"] }
 steamlocate = "2.1.1"
 pelite = { version = "0.10", default-features = false, features = ["std"] }
 serde_yaml_ng = "0.10"
 ureq = "3"
 tempfile = "3"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# Signs test files with throwaway keys. Already part of the build through rustls-webpki.
+ring = "0.17"
 
 [profile.dev]
 debug = 0

@@ -26,7 +26,7 @@ Alles hier ist nur mit nachgebauten Daten geprüft, sofern nichts anderes dabeis
 
 ## Tests
 
-Auf dem aktuellen Stand laufen 298 Tests der App und 57 der Bibliothek `gpu-unlocker`, alle erfolgreich. Clippy und Formatierung sind fehlerfrei. Der Tausch mit echten NVIDIA-DLLs und der Abruf aus dem Live-Katalog laufen als gesonderte Prüfungen. Die Testreihe lief auch auf einem GitHub-Rechner durch, zuletzt mit einem Stand vom selben Tag.
+Auf dem aktuellen Stand laufen 298 Tests der App und 59 der Bibliothek `gpu-unlocker`, alle erfolgreich. Clippy und Formatierung sind fehlerfrei. Der Tausch mit echten NVIDIA-DLLs und der Abruf aus dem Live-Katalog laufen als gesonderte Prüfungen. Die Testreihe lief auch auf einem GitHub-Rechner durch, zuletzt mit einem Stand vom selben Tag.
 
 ## Fenstertest
 

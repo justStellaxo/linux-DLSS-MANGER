@@ -162,10 +162,10 @@ fn backups_and_catalog_are_cleaned_by_mouse() {
         .textures_delta
         .clear();
     app.page = 6;
-    sees(&settle(&mut app), "Beim ersten DLL-Wechsel");
+    sees(&settle(&mut app), "Noch keine Sicherungen");
     // The page does not read the folder in every frame ...
     let first = swap_in(&new);
-    sees(&settle(&mut app), "Beim ersten DLL-Wechsel");
+    sees(&settle(&mut app), "Noch keine Sicherungen");
     // ... but again when it is opened, for example after a swap on another page.
     app.page = 3;
     settle(&mut app);
@@ -184,7 +184,7 @@ fn backups_and_catalog_are_cleaned_by_mouse() {
         "{}",
         app.message
     );
-    sees(&shown, "Beim ersten DLL-Wechsel");
+    sees(&shown, "Noch keine Sicherungen");
     assert!(!first.join("0.bak").exists() && first.join("journal.json").exists());
 
     app.page = 2;

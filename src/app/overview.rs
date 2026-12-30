@@ -57,6 +57,12 @@ fn row(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         ui.horizontal_wrapped(body)
     });
 }
+/// Names what a shortened list leaves out.
+fn more(ui: &mut Ui, all: usize) {
+    if all > SHOWN {
+        ui.weak(format!("und {} weitere", all - SHOWN));
+    }
+}
 /// A problem with the page that solves it. Returns whether that page was chosen.
 fn problem(ui: &mut Ui, title: &str, text: &str, action: &str) -> bool {
     ui.colored_label(AMBER, title);
@@ -175,7 +181,7 @@ impl Manager {
                 ),
                 (
                     "2. Profil aktivieren",
-                    "Eine Vorlage wählen, speichern und aktivieren. Die DLSS-Version lässt sich vorher im DLL-Katalog festlegen.",
+                    "Eine Vorlage wählen. Danach bei Bedarf im DLL-Katalog die DLSS-Version festlegen. Dann speichern und aktivieren.",
                     3,
                 ),
                 (
@@ -233,17 +239,15 @@ impl Manager {
                 ui.weak(format!("Profil „{profile}“"));
             });
         }
-        if let Some(more) = self.overview.active.len().checked_sub(SHOWN + 1) {
-            ui.weak(format!("und {} weitere", more + 1));
-        }
+        more(ui, self.overview.active.len());
         if let Some(root) = opened {
             self.open_game(ui, &root, 3)
         }
     }
     fn library_summary(&mut self, ui: &mut Ui) {
-        ui.heading("Spielebibliothek");
+        ui.heading("Spiele");
         if self.games.is_empty() {
-            ui.label("Füge einen Spielordner hinzu oder suche nach installierten Spielen. Beim Scan bleiben die Dateien unverändert.");
+            self.no_games(ui);
         } else {
             let mut selected = None;
             for g in self.games.iter().take(SHOWN) {
@@ -254,25 +258,26 @@ impl Manager {
                     ui.weak(&g.launcher);
                 });
             }
+            more(ui, self.games.len());
             if let Some(g) = selected {
                 self.select(ui, g);
                 self.page = 1
             }
         }
         ui.weak(format!(
-            "Installationen: {}   ·   DLLs im Katalog: {}",
+            "Spiele: {}   ·   DLLs im Katalog: {}",
             self.games.len(),
             self.versions.count()
         ));
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Bibliothek öffnen").clicked() {
+            if ui.button("Spiel auswählen").clicked() {
                 self.page = 1;
             }
             if ui.button("+  Spielordner").clicked() {
                 self.add(ui)
             }
             if ui
-                .add_enabled(!self.loading, egui::Button::new("Aktualisieren"))
+                .add_enabled(!self.loading, egui::Button::new("Neu suchen"))
                 .clicked()
             {
                 self.refresh(ui)

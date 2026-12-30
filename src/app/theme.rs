@@ -2,6 +2,7 @@ use super::*;
 use egui::{Align2, FontId, Rect, Stroke, StrokeKind, TextStyle, vec2};
 const INK: Color32 = Color32::from_rgb(225, 232, 237);
 const MUTED: Color32 = Color32::from_rgb(157, 171, 182);
+const OUTLINE: Color32 = Color32::from_rgb(125, 140, 151);
 pub fn setup(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::dark());
     ctx.global_style_mut(|s| {
@@ -28,6 +29,24 @@ pub fn setup(ctx: &egui::Context) {
         s.visuals.widgets.hovered.corner_radius = 6.into();
         s.visuals.extreme_bg_color = Color32::from_rgb(13, 17, 21);
     });
+}
+/// Boxes, circles and text fields are hardly visible without an outline.
+pub fn outline(ui: &mut Ui) {
+    ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1., OUTLINE);
+}
+pub fn checkbox(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        outline(ui);
+        ui.checkbox(on, text)
+    })
+    .inner
+}
+pub fn text_field(ui: &mut Ui, field: egui::TextEdit) -> egui::Response {
+    ui.scope(|ui| {
+        outline(ui);
+        ui.add(field)
+    })
+    .inner
 }
 fn glyph(ui: &Ui, at: egui::Pos2, kind: usize, color: Color32) {
     let paint = ui.painter();

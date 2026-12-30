@@ -160,7 +160,7 @@ impl Manager {
             }
             match &stock {
                 _ if all.is_empty() => {
-                    ui.label("Noch leer. Oben eine Version laden oder eine Datei importieren.");
+                    ui.label("Noch leer. Oben zuerst „NVIDIA-Versionen abrufen“, dann eine Version laden. Oder eine Datei importieren.");
                 }
                 Some(stock) => self.catalog_entries(ui, stock, &all),
                 None => {

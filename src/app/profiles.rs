@@ -246,7 +246,7 @@ fn choice(ui: &mut Ui, title: &str, idx: &mut usize, options: &[&str]) {
 /// One sentence on what an option does and what it needs.
 fn flag(ui: &mut Ui, on: &mut bool, label: &str, text: &str) {
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(on, label);
+        theme::checkbox(ui, on, label);
         ui.weak(text);
     });
 }
@@ -256,18 +256,18 @@ const FG_TEXT: [&str; 11] = [
     "Schaltet DLSS Frame Generation im Spiel ab.",
     "Zwischenbilder von NVIDIA. Das Spiel muss DLSS Frame Generation anbieten. 2× braucht RTX 40, höhere Faktoren RTX 50.",
     "Zwischenbilder aus dem Treiber für Vulkan, auch für Spiele ohne eigenes FG. Braucht RTX 40 oder neuer. FG im Spiel ausschalten.",
-    "Zwischenbilder über das Layer nv-vfg-vk. Braucht eine RTX-Karte und das installierte Layer und kostet etwa ein Bild Verzögerung. FG im Spiel ausschalten.",
-    "Zwischenbilder über lsfg-vk. Braucht das installierte Layer und Lossless Scaling aus Steam. FG im Spiel ausschalten.",
+    "Zwischenbilder über den Layer nv-vfg-vk. Braucht eine RTX-Karte und den installierten Layer und kostet etwa ein Bild Verzögerung. FG im Spiel ausschalten.",
+    "Zwischenbilder über lsfg-vk. Braucht den installierten Layer und Lossless Scaling aus Steam. FG im Spiel ausschalten.",
     "Lädt ein OptiScaler, das schon im Spielordner liegt. Alles Weitere steht im Menü des Mods.",
     "Lädt DLSS Unlocked, das schon im Spielordner liegt. Alles Weitere steht im Menü des Mods.",
     "DLSS Frame Generation auf RTX 30. Braucht das installierte dlssg-open und eine passende DXVK-NVAPI.",
-    "Smooth Motion auf RTX 30. Braucht das SM86-Layer passend zum Treiber. FG im Spiel ausschalten.",
+    "Smooth Motion auf RTX 30. Braucht den SM86-Layer passend zum Treiber. FG im Spiel ausschalten.",
     "Proton lädt OptiScaler selbst und legt es im Prefix ab. Braucht GE-Proton ab 11-12 oder CachyOS-Proton ab 20261014.",
 ];
 const HDR_TEXT: [&str; 4] = [
     "Das Spiel und Proton entscheiden selbst.",
     "Gibt das HDR des Spiels aus. Braucht einen HDR-Bildschirm und GE- oder CachyOS-Proton, mit anderem Proton Gamescope.",
-    "Rechnet normale Bilder in HDR um. Braucht das installierte Layer nv-hdr-vk und einen HDR-Bildschirm. Nur für Spiele ohne eigenes HDR.",
+    "Rechnet normale Bilder in HDR um. Braucht den installierten Layer nv-hdr-vk und einen HDR-Bildschirm. Nur für Spiele ohne eigenes HDR.",
     "Das Spiel bekommt keinen HDR-Bildschirm gemeldet.",
 ];
 const SOURCE_TEXT: [&str; 3] = [
@@ -371,7 +371,10 @@ fn advanced_options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
     if p.runtime == 1 {
         ui.horizontal(|ui| {
             ui.label("Version · 1 für automatisch");
-            ui.add(egui::TextEdit::singleline(&mut p.version).desired_width(120.));
+            theme::text_field(
+                ui,
+                egui::TextEdit::singleline(&mut p.version).desired_width(120.),
+            );
         });
     }
     if p.runtime == 1 || p.sl_upgrade {
@@ -431,7 +434,10 @@ fn advanced_options(ui: &mut Ui, p: &mut Profile, runner: &Runner) {
         5 => {
             ui.horizontal(|ui| {
                 ui.label("Profil aus lsfg-vk");
-                ui.add(egui::TextEdit::singleline(&mut p.lsfg_profile).desired_width(200.));
+                theme::text_field(
+                    ui,
+                    egui::TextEdit::singleline(&mut p.lsfg_profile).desired_width(200.),
+                );
             });
             ui.weak("Mit einem Namen gilt dieses Profil aus der eigenen lsfg-vk-Konfiguration. Ohne Namen setzt die App nur den Faktor, und die Konfigurationsdatei samt Pfad zu Lossless Scaling bleibt außen vor.");
         }
@@ -594,7 +600,7 @@ fn doubts(p: &Profile, s: &System, inv: &Inventory, sandboxed: bool) -> Vec<Stri
     ];
     if sandboxed {
         if p.gamescope || p.gamemode || p.hud || wanted.iter().any(|(on, _)| *on) {
-            list.push("Steam läuft als Flatpak und sieht Programme und Layer vom System nicht. Ob Gamescope, GameMode, MangoHud oder das gewählte Layer dort vorhanden sind, kann die App nicht prüfen. Fehlende Programme lässt der Profilstarter weg und meldet das.".into())
+            list.push("Steam läuft als Flatpak und sieht Programme und Layer vom System nicht. Ob Gamescope, GameMode, MangoHud oder der gewählte Layer dort vorhanden sind, kann die App nicht prüfen. Fehlende Programme lässt der Profilstarter weg und meldet das.".into())
         }
         return list;
     }
@@ -615,7 +621,7 @@ enum Request {
 impl Manager {
     pub(super) fn profile_page(&mut self, ui: &mut Ui) {
         if self.game.is_none() {
-            ui.label("Ein Profil speichert die Startoptionen und die gewünschte DLL-Auswahl pro Installation.");
+            ui.label("Ein Profil speichert die Startoptionen und die gewünschte DLL-Auswahl für ein Spiel.");
             if ui.button("Spiel auswählen").clicked() {
                 self.page = 1
             }
@@ -754,7 +760,10 @@ impl Manager {
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut editor.name).desired_width(240.));
+            theme::text_field(
+                ui,
+                egui::TextEdit::singleline(&mut editor.name).desired_width(240.),
+            );
             if ui
                 .button("Speichern")
                 .on_hover_text(
@@ -849,7 +858,7 @@ impl Manager {
                     g,
                     &self.launcher,
                     (app.as_deref(), &self.root),
-                    current,
+                    (current, editor.book.active.is_some()),
                 );
                 if let Err(e) = done {
                     self.message = format!("{e:#}")
@@ -1006,7 +1015,7 @@ fn manage(ui: &mut Ui, editor: &mut Editor, data: &Path) -> Option<String> {
         let (mut done, mut cancel) = (None, false);
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Neuer Name für „{old}“"));
-            let field = ui.add(egui::TextEdit::singleline(new).desired_width(240.));
+            let field = theme::text_field(ui, egui::TextEdit::singleline(new).desired_width(240.));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button("Name übernehmen").clicked() || enter {
                 done = Some(new.clone())
@@ -1115,7 +1124,8 @@ fn activation_card(
             *confirmed = subject
         }
         if external || !outlook.steps.is_empty() {
-            ui.checkbox(
+            theme::checkbox(
+                ui,
                 ack,
                 if external {
                     "Spiel beendet, Offline-Titel ohne Anti-Cheat, externe Komponenten geprüft, kein zweites FG"

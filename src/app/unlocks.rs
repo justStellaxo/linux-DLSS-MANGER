@@ -161,12 +161,6 @@ fn state_of(report: &Report, target: &PlanTarget) -> Option<String> {
     }
 }
 
-/// Boxes and circles are hardly visible on a card without an outline.
-fn outline_choices(ui: &mut Ui) {
-    let line = egui::Stroke::new(1., Color32::from_rgb(125, 140, 151));
-    ui.visuals_mut().widgets.inactive.bg_stroke = line;
-}
-
 /// The two buttons. Returns the view to open.
 fn buttons(ui: &mut Ui, report: &Report, target: PlanTarget, worked: bool) -> Option<View> {
     let (set_up, take_back) = setup::offers(report, &target);
@@ -458,7 +452,7 @@ impl View {
     ) -> (Option<Act>, bool) {
         let mut stay = true;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Zurück zur Übersicht").clicked() {
+            if ui.button("Zurück zu den Unlocks").clicked() {
                 stay = false;
             }
             ui.weak("Die App führt nichts davon selbst aus.");
@@ -508,7 +502,7 @@ impl View {
     }
 
     fn options(&mut self, ui: &mut Ui) {
-        outline_choices(ui);
+        theme::outline(ui);
         if self.enable {
             ui.radio_value(&mut self.trial, true, "Probelauf (empfohlen)");
             ui.label("Der Unlock gilt nur für einen einzigen Start. Du trägst die Option einmal von Hand im Startmenü ein, und nach dem nächsten Neustart ist sie wieder weg.");
@@ -591,14 +585,8 @@ impl View {
             ui.heading("Ausführen");
             ui.label("Das Skript läuft in deinem Terminal, hält bei jedem Handgriff an und fragt selbst nach dem Passwort. Den Neustart machst du selbst.");
             let mut read = self.confirmed.as_ref() == Some(&plan);
-            let changed = ui
-                .scope(|ui| {
-                    outline_choices(ui);
-                    let text = "Ich habe die Risiken gelesen und will es trotzdem machen";
-                    ui.checkbox(&mut read, text).changed()
-                })
-                .inner;
-            if changed {
+            let text = "Ich habe die Risiken gelesen und will es trotzdem machen";
+            if theme::checkbox(ui, &mut read, text).changed() {
                 self.confirmed = read.then(|| plan.clone());
             }
             ui.horizontal_wrapped(|ui| {
@@ -1194,7 +1182,7 @@ mod tests {
         page.click("Einrichten …", 0);
         let plan = page.app.unlocks.scroll_id();
         assert_ne!(plan, list);
-        page.click("Zurück zur Übersicht", 0);
+        page.click("Zurück zu den Unlocks", 0);
         assert_eq!(page.app.unlocks.scroll_id(), list);
         page.click("Einrichten …", 1);
         assert_ne!(page.app.unlocks.scroll_id(), plan);
@@ -1212,7 +1200,7 @@ mod tests {
         assert!(page.text().contains("dpkg --remove gpu-unlock-dkms"));
         page.click("Auch die Pakete des Projekts entfernen", 0);
         assert!(!page.text().contains("dpkg --remove"));
-        page.click("Zurück zur Übersicht", 0);
+        page.click("Zurück zu den Unlocks", 0);
         assert!(page.text().contains("Kartenpaare · P2P"));
     }
 
@@ -1229,7 +1217,7 @@ mod tests {
         assert!(text.contains("sudo dpkg --remove gpu-unlock-dkms"));
         assert!(!text.contains("Auch die Pakete"), "no choice left");
         assert!(text.contains("richtet den Unlock neu ein"));
-        page.click("Zurück zur Übersicht", 0);
+        page.click("Zurück zu den Unlocks", 0);
         // Tensor unlock and Resizable BAR of the 3060 Ti come first.
         page.click("Einrichten …", 2);
         let text = page.text();

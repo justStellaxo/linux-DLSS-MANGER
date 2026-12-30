@@ -61,7 +61,7 @@ impl Manager {
             return;
         };
         if stock.backups.is_empty() && stock.damaged.is_empty() {
-            ui.label("Beim ersten DLL-Wechsel wird hier die Sicherung abgelegt.");
+            ui.label("Noch keine Sicherungen. Vor jedem DLL-Wechsel legt die App hier eine an, damit du das Original zurückholen kannst.");
         }
         for d in &stock.damaged {
             card(ui, |ui| self.damaged_backup(ui, d))

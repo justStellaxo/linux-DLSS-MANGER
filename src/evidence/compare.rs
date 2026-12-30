@@ -222,8 +222,8 @@ impl Run<'_> {
     }
     fn layer_gap(&self, layer: &Layer) -> Reason {
         let help = format!(
-            "Unter „System“ mit „{} doctor“ prüfen, ob der Layer eingerichtet ist.",
-            layer.tool
+            "Unter „System“ mit „{} testen“ prüfen, ob der Layer eingerichtet ist.",
+            layer.label
         );
         match self.state(layer.name) {
             Some(SourceState::Read | SourceState::Partly) => reason(

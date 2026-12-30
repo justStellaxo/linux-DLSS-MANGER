@@ -185,7 +185,7 @@ pub(super) fn level(ui: &mut Ui, level: &mut Level) {
             ui.selectable_value(level, value, name);
         }
     });
-    ui.weak("Grundlage für „Letzter Lauf“ unter Spiele. Kurz schreibt nur wenige Zeilen und ist die Vorgabe. Ausführlich schaltet zusätzlich NVIDIAs Fehlersuche für Smooth Motion ein und kann Leistung kosten.");
+    ui.weak("Grundlage für „Letzter Lauf“ auf der Seite „Spiele“. Kurz schreibt nur wenige Zeilen und ist die Vorgabe. Ausführlich schaltet zusätzlich NVIDIAs Fehlersuche für Smooth Motion ein und kann Leistung kosten.");
 }
 #[test]
 fn draws_every_state() {

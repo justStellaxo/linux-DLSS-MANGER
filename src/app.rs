@@ -193,7 +193,9 @@ impl Manager {
                 ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(PAGES[self.page]).strong().size(29.));
-                    if let Some(game) = &self.game {
+                    // The other pages are not about the selected game.
+                    let shown = (1..5).contains(&self.page);
+                    if let Some(game) = self.game.as_ref().filter(|_| shown) {
                         ui.weak("/");
                         ui.colored_label(GREEN, &game.name);
                         ui.weak(&game.launcher);
@@ -451,10 +453,22 @@ impl Manager {
             self.refresh(ui);
         }
     }
+    /// Where the search looks and what to do if it finds nothing.
+    fn no_games(&self, ui: &mut Ui) {
+        if self.loading {
+            ui.label("Die Suche nach installierten Spielen läuft …");
+            return;
+        }
+        ui.label("Keine Spiele gefunden. Gesucht wurde in Steam, Heroic, Lutris, Bottles, Faugus und den Einträgen im Startmenü.");
+        ui.label("Fehlt dein Spiel, seinen Ordner über „+  Spielordner“ hinzufügen. Dateien im Spiel ändern sich dadurch nicht.");
+    }
     fn library_page(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Name oder Launcher"));
-            if ui.button("+  Ordner").clicked() {
+            theme::text_field(
+                ui,
+                egui::TextEdit::singleline(&mut self.query).hint_text("Name oder Launcher"),
+            );
+            if ui.button("+  Spielordner").clicked() {
                 self.add(ui)
             }
             if ui
@@ -467,34 +481,52 @@ impl Manager {
         if let Some(text) = self.manual.show(ui) {
             self.message = text
         }
-        let q = self.query.to_lowercase();
+        let q = self.query.trim().to_lowercase();
+        let found: Vec<_> = self
+            .games
+            .iter()
+            .filter(|g| {
+                format!("{} {}", g.name, g.launcher)
+                    .to_lowercase()
+                    .contains(&q)
+            })
+            .collect();
         let mut picked = None;
-        egui::ScrollArea::vertical()
+        let list = egui::ScrollArea::vertical()
             .id_salt("library")
             .max_height(225.)
             .show(ui, |ui| {
-                for g in &self.games {
-                    if !format!("{} {}", g.name, g.launcher)
-                        .to_lowercase()
-                        .contains(&q)
-                    {
-                        continue;
-                    }
+                for g in &found {
                     let selected = self.game.as_ref().is_some_and(|a| a.root == g.root);
                     if ui
                         .selectable_label(selected, format!("{}    ·    {}", g.name, g.launcher))
                         .on_hover_text(g.root.display().to_string())
                         .clicked()
                     {
-                        picked = Some(g.clone());
+                        picked = Some((*g).clone());
                     }
                 }
             });
+        if self.games.is_empty() {
+            self.no_games(ui)
+        } else if found.is_empty() {
+            ui.label("Kein Spiel passt zur Eingabe im Suchfeld.");
+        } else {
+            let mut count = match (found.len(), self.games.len()) {
+                (1, 1) => "1 Spiel".into(),
+                (n, all) if n == all => format!("{all} Spiele"),
+                (n, all) => format!("{n} von {all} Spielen"),
+            };
+            if list.content_size.y > list.inner_rect.height() + 1. {
+                count += "   ·   In der Liste scrollen, um alle zu sehen"
+            }
+            ui.weak(count);
+            if self.game.is_none() {
+                ui.label("Ein Spiel in der Liste anklicken, um seine DLLs, sein Profil und den letzten Lauf zu sehen.");
+            }
+        }
         if let Some(g) = picked {
             self.select(ui, g)
-        }
-        if self.games.is_empty() && !self.loading {
-            ui.label("Keine Installationen gefunden. Füge einen Spielordner hinzu.");
         }
         if let Some(g) = self.game.clone() {
             card(ui, |ui| {
@@ -778,6 +810,38 @@ mod window {
         assert!(!shown(&mut app, "Keine offenen Punkte"));
         click(&mut app, &ctx, "Zu den Sicherungen");
         assert_eq!(app.page, 6);
+    }
+    #[test]
+    fn game_page_always_names_the_next_step() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Manager::new(t.path().into());
+        app.system = Some(System::default());
+        app.page = 1;
+        let shown = |app: &mut Manager, text: &str| {
+            let list = frame(app, &ctx, vec![]);
+            list.iter().any(|(t, _)| t.contains(text))
+        };
+        assert!(shown(&mut app, "Gesucht wurde in Steam"));
+        app.loading = true;
+        assert!(!shown(&mut app, "Gesucht wurde") && shown(&mut app, "Suche nach installierten"));
+        app.loading = false;
+        app.games = ["Nordlicht", "Kap"].map(|n| Game::folder(n.into())).into();
+        assert!(shown(&mut app, "2 Spiele") && shown(&mut app, "Ein Spiel in der Liste anklicken"));
+        app.query = " nord ".into();
+        assert!(shown(&mut app, "1 von 2 Spielen") && !shown(&mut app, "Kap"));
+        app.query = "xyz".into();
+        assert!(shown(&mut app, "Kein Spiel passt"));
+        // Only the pages about one game name it at the top.
+        app.game = Some(Game::folder("Tiefsee".into()));
+        for page in 0..PAGES.len() {
+            app.page = page;
+            let named = frame(&mut app, &ctx, vec![])
+                .iter()
+                .filter(|(t, _)| t == "Tiefsee")
+                .count();
+            assert_eq!(named > 0, (1..5).contains(&page), "{page}");
+        }
     }
     #[test]
     fn no_page_stretches_its_text() {

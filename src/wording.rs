@@ -11,6 +11,11 @@ pub fn bytes(value: u64) -> String {
     format_bytes(value, Lang::De)
 }
 
+/// With the decimal comma of the other numbers.
+pub fn decimal(value: f64, digits: usize) -> String {
+    format!("{value:.digits$}").replace('.', ",")
+}
+
 pub fn time(seconds: u64) -> String {
     i64::try_from(seconds)
         .ok()

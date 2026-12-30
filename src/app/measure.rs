@@ -1,7 +1,7 @@
 use super::{unusable::Unusable, *};
 use crate::{
     bench::{self, Run},
-    profile,
+    profile, wording,
 };
 const POINTS: [&str; 3] = [
     "Messpunkt unbekannt",
@@ -44,10 +44,18 @@ impl Measure {
                 ui.label("Vorher");ui.add(egui::DragValue::new(&mut self.base).range(0.0..=99999.0));
                 ui.label("Nachher");ui.add(egui::DragValue::new(&mut self.after).range(0.0..=99999.0));
             });
-            if self.base>0.&&self.after>0.{ui.colored_label(GREEN,format!("{:+.1} % Durchsatz",(self.after/self.base-1.)*100.));}
+            if self.base>0.&&self.after>0.{ui.colored_label(GREEN,format!("{} % Durchsatz",format!("{:+.1}",(self.after/self.base-1.)*100.).replace('.',",")));}
             ui.weak("Turing mit FP16 vergleichen. Die Rechnung liefert keine Aussage zu Spiel-FPS oder zur Ursache der Änderung.");
         });
     }
+}
+/// How a run stores its time, always in UTC.
+const DATE: &str = "%F %R UTC";
+fn local(date: &str) -> String {
+    chrono::NaiveDateTime::parse_from_str(date, DATE).map_or(date.into(), |t| {
+        let t = t.and_utc().with_timezone(&chrono::Local);
+        t.format("%d.%m.%Y %H:%M").to_string()
+    })
 }
 /// Runs are only compared within the same key, and it is stored with each run.
 /// Changing the format would separate all earlier runs from new ones.
@@ -83,8 +91,8 @@ impl Manager {
     }
     pub fn measurements(&mut self, ui: &mut Ui) {
         let Some(g) = self.game.as_ref() else {
-            ui.label("Wähle ein Spiel, um die Laufzeiten verschiedener Profile zu vergleichen.");
-            if ui.button("Zur Bibliothek").clicked() {
+            ui.label("Wähle ein Spiel, um die Bildraten verschiedener Profile zu vergleichen.");
+            if ui.button("Spiel auswählen").clicked() {
                 self.page = 1
             }
             self.measure.compute(ui);
@@ -112,7 +120,8 @@ impl Manager {
             ui.label("Gleiche Szene, Auflösung und Einstellungen verwenden. Nach dem Aufwärmen pro Variante mindestens drei Durchläufe mit log_interval=0 aufzeichnen.");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Szenario");
-                ui.add(
+                theme::text_field(
+                    ui,
                     egui::TextEdit::singleline(&mut m.scene)
                         .hint_text("z. B. Hafen · 1440p · Hoch"),
                 );
@@ -126,32 +135,49 @@ impl Manager {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Notiz");
-                ui.add(
+                theme::text_field(
+                    ui,
                     egui::TextEdit::singleline(&mut m.notes)
                         .hint_text("Artefakte, Latenz, Abstürze"),
                 );
-                ui.checkbox(&mut m.stable, "Stabil und ohne sichtbare Fehler");
+                theme::checkbox(ui, &mut m.stable, "Stabil und ohne sichtbare Fehler");
             });
-            ui.checkbox(&mut m.confirmed,format!("Aufnahmen entsprechen dem aktuellen Entwurf „{}“, den installierten Dateien und diesem System",self.editor.name));
-            if m.pending {
+            theme::checkbox(
+                ui,
+                &mut m.confirmed,
+                &format!(
+                    "Aufnahmen entsprechen dem aktuellen Entwurf „{}“, den installierten Dateien und diesem System",
+                    self.editor.name
+                ),
+            );
+            let ready = !m.pending && self.inventory.is_some();
+            if !ready {
                 ui.spinner();
             }
-            if ui
-                .add_enabled(
-                    !m.scene.trim().is_empty()
-                        && m.confirmed
-                        && !m.pending
-                        && self.inventory.is_some()
-                        && self.versions.matches(),
-                    egui::Button::new("CSV-Dateien hinzufügen"),
+            let missing = if m.scene.trim().is_empty() {
+                Some("Zuerst oben das Szenario eintragen.")
+            } else if ready && !self.versions.matches() {
+                Some(
+                    "Die gewählten DLLs sind nicht im Spiel eingesetzt. Zuerst das Profil aktivieren.",
                 )
-                .clicked()
-            {
+            } else if !m.confirmed {
+                Some("Zuerst den Haken darüber setzen.")
+            } else {
+                None
+            };
+            let button = egui::Button::new("CSV-Dateien hinzufügen");
+            let clicked = ui.add_enabled(ready && missing.is_none(), button).clicked();
+            if let Some(text) = missing {
+                ui.weak(text);
+            }
+            if clicked {
                 requested = rfd::FileDialog::new()
                     .add_filter("MangoHud", &["csv"])
                     .pick_files();
             }
-            ui.weak("Die Messstelle hängt von der Layer-Reihenfolge ab. FPS messen keine Eingabelatenz.");
+            ui.weak(
+                "Der Messpunkt hängt von der Layer-Reihenfolge ab. FPS messen keine Eingabelatenz.",
+            );
         });
         if let Some(files) = requested {
             let (dlls, versions) = self.versions.snapshot();
@@ -183,7 +209,7 @@ impl Manager {
                             notes: notes.clone(),
                             stable,
                             stats,
-                            date: chrono::Utc::now().format("%F %R UTC").to_string(),
+                            date: chrono::Utc::now().format(DATE).to_string(),
                             versions: versions.clone(),
                         });
                     }
@@ -214,16 +240,26 @@ impl Manager {
                 });
                 ui.add(egui::ProgressBar::new((group.fps / best) as f32).fill(GREEN));
                 ui.label(format!(
-                    "{:.1} FPS Median   ·   {:.1} FPS 1%-Low   ·   {:.1} ms p99",
-                    group.fps, group.low, group.p99
+                    "{} FPS Median   ·   {} FPS 1%-Low   ·   {} ms p99",
+                    wording::decimal(group.fps, 1),
+                    wording::decimal(group.low, 1),
+                    wording::decimal(group.p99, 1)
                 ));
                 ui.weak(format!(
-                    "{} Läufe   ·   {:.1} bis {:.1} FPS   ·   {}",
-                    group.n, group.min, group.max, run.versions
+                    "{}   ·   {} bis {} FPS   ·   {}",
+                    match group.n {
+                        1 => "1 Lauf".into(),
+                        n => format!("{n} Läufe"),
+                    },
+                    wording::decimal(group.min, 1),
+                    wording::decimal(group.max, 1),
+                    run.versions
                 ));
             });
         }
-        if !recommend {
+        if groups.is_empty() && !m.runs.is_empty() {
+            ui.label("Für einen Vergleich oben Szenario und Messpunkt eintragen oder unten bei einem Lauf „Szenario auswählen“ drücken.");
+        } else if !groups.is_empty() && !recommend {
             ui.weak("Empfehlung erst bei bekanntem Messpunkt, wiederholbarem Vorteil und vergleichbaren 1%-Lows.");
         }
         if let Some(r) = take {
@@ -234,12 +270,18 @@ impl Manager {
             self.page = 3;
         }
         ui.heading("Alle Läufe");
+        if m.runs.is_empty() {
+            ui.label("Noch keine Läufe gespeichert.");
+        }
         for (n, r) in m.runs.iter().enumerate().rev() {
             ui.push_id(n, |ui| {
                 ui.collapsing(
                     format!(
-                        "{} · {} · {} · {:.1} FPS",
-                        r.date, r.name, r.scene, r.stats.avg
+                        "{} · {} · {} · {} FPS",
+                        local(&r.date),
+                        r.name,
+                        r.scene,
+                        wording::decimal(r.stats.avg, 1)
                     ),
                     |ui| {
                         if r.system != system {
@@ -249,10 +291,12 @@ impl Manager {
                             "{} · {} Stichproben · VRAM-Spitze {} GiB",
                             POINTS.get(r.point).unwrap_or(&"unbekannt"),
                             r.stats.n,
-                            r.stats.peak.map_or("–".into(), |v| format!("{v:.2}"))
+                            r.stats.peak.map_or("–".into(), |v| wording::decimal(v, 2))
                         ));
                         ui.label(&r.versions);
-                        ui.label(&r.notes);
+                        if !r.notes.is_empty() {
+                            ui.label(&r.notes);
+                        }
                         if r.point < POINTS.len() && ui.button("Szenario auswählen").clicked() {
                             m.scene = r.scene.clone();
                             m.point = r.point;
@@ -263,6 +307,13 @@ impl Manager {
         }
         m.compute(ui);
     }
+}
+#[test]
+fn stored_times_are_shown_in_local_time() {
+    let utc = chrono::DateTime::from_timestamp(1_798_570_800, 0).unwrap();
+    let shown = utc.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M");
+    assert_eq!(local(&utc.format(DATE).to_string()), shown.to_string());
+    assert_eq!(local("gestern"), "gestern");
 }
 #[test]
 fn stored_runs_load_and_still_belong_to_the_same_driver() {

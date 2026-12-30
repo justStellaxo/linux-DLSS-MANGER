@@ -182,9 +182,14 @@ pub fn nvapi(parts: &[String], source: &Path, since: i64) -> Vec<Finding> {
                 && let Some(name) = indicator(name)
                 && let Some(value) = hex(value)
             {
-                let value = value.to_string();
-                let fact = Fact::Value(name, value.clone());
-                add(fact, "DLSS-Anzeige", value, Confidence::Applied);
+                let shown = if value == 0 { "aus" } else { "an" };
+                let fact = Fact::Value(name, value.to_string());
+                add(
+                    fact,
+                    indicator_title(name),
+                    shown.into(),
+                    Confidence::Applied,
+                );
             } else if let Some(name) = msg
                 .strip_prefix("Failed to set ")
                 .and_then(|m| m.strip_suffix(" registry key"))
@@ -192,7 +197,7 @@ pub fn nvapi(parts: &[String], source: &Path, since: i64) -> Vec<Finding> {
             {
                 let value = "Eintrag fehlgeschlagen".to_owned();
                 let fact = Fact::Value(name, value.clone());
-                add(fact, "DLSS-Anzeige", value, Confidence::Applied);
+                add(fact, indicator_title(name), value, Confidence::Applied);
             } else if let Some((arch, _)) = msg
                 .strip_prefix("GPU Architecture overriden to ")
                 .and_then(|m| m.split_once(" via DXVK_NVAPI_GPU_ARCH"))
@@ -233,6 +238,12 @@ fn date_time(text: &str) -> Option<NaiveDateTime> {
 fn driver(version: &str) -> String {
     let parts: Vec<_> = version.split('.').map(|p| format!("{p:0>2}")).collect();
     parts.join(".").trim_end_matches(".00").into()
+}
+fn indicator_title(name: &str) -> &'static str {
+    match name {
+        "ShowDlssIndicator" => "DLSS-Anzeige",
+        _ => "Frame-Generation-Anzeige",
+    }
 }
 /// Names that `DXVK_NVAPI_SET_NGX_DEBUG_OPTIONS` accepts and the registry value behind them.
 pub fn indicator(name: &str) -> Option<&'static str> {
@@ -403,8 +414,8 @@ pub struct Layer {
     /// Also the folder below `$XDG_STATE_HOME`.
     pub name: &'static str,
     pub switch: &'static str,
-    /// The project's own program, offered on the page "System".
-    pub tool: &'static str,
+    /// Name of its test on the page "System".
+    pub label: &'static str,
     prefix: &'static str,
     done: &'static str,
     refused: &'static str,
@@ -428,7 +439,7 @@ pub struct Layer {
 pub const VFG: Layer = Layer {
     name: "nv-vfg-vk",
     switch: "NV_VFG_VK",
-    tool: "nvvfg",
+    label: "VFG",
     prefix: "nvvfg[",
     done: " with frame generation",
     refused: " without frame generation, reason=",
@@ -440,7 +451,7 @@ pub const VFG: Layer = Layer {
 pub const HDR: Layer = Layer {
     name: "nv-hdr-vk",
     switch: "NV_HDR_VK",
-    tool: "nvhdr",
+    label: "TrueHDR",
     prefix: "nvhdr[",
     done: " converted to HDR10",
     refused: " left as it is, reason=",

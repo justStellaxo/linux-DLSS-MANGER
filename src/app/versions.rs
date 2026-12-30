@@ -5,6 +5,7 @@ use crate::{
     library::{Family, family},
     signature::Signature,
     swap::{self, History},
+    wording,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -118,7 +119,7 @@ fn tag_box(ui: &mut Ui, id: &str, tags: &[String], tag: &mut String) {
 fn download_row(ui: &mut Ui, (done, total): (u64, Option<u64>)) -> bool {
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(200));
-    let mib = |n: u64| format!("{:.1} MiB", n as f64 / f64::from(1 << 20));
+    let mib = |n: u64| format!("{} MiB", wording::decimal(n as f64 / f64::from(1 << 20), 1));
     ui.horizontal_wrapped(|ui| {
         if let Some(total) = total {
             ui.add(
@@ -459,7 +460,7 @@ fn download_row_shows_progress_and_cancels() {
     let half = (5 << 20, Some(10 << 20));
     draw(half, vec![]);
     let (stop, area, shapes, wait) = draw(half, vec![]);
-    assert!(!stop && shapes.contains("5.0 MiB von 10.0 MiB"));
+    assert!(!stop && shapes.contains("5,0 MiB von 10,0 MiB"));
     assert!(wait <= std::time::Duration::from_millis(200));
     // The button is the last item of the row.
     let pos = area.right_center() - egui::vec2(20., 0.);
@@ -474,7 +475,7 @@ fn download_row_shows_progress_and_cancels() {
     };
     assert!(!press(true));
     assert!(press(false));
-    assert!(draw((3 << 20, None), vec![]).2.contains("3.0 MiB geladen"));
+    assert!(draw((3 << 20, None), vec![]).2.contains("3,0 MiB geladen"));
 }
 #[cfg(test)]
 mod tests;

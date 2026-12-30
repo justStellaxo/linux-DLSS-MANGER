@@ -179,7 +179,7 @@ pub(super) fn launcher_card(
     g: &Game,
     launcher: &Launcher,
     (app, data): (Option<&Path>, &Path),
-    current: bool,
+    (current, active): (bool, bool),
 ) -> anyhow::Result<()> {
     ui.strong("Profilstarter in Steam");
     let Some(app) = app else {
@@ -192,7 +192,9 @@ pub(super) fn launcher_card(
     if ui.button("Profilstarter kopieren").clicked() {
         ui.ctx().copy_text(cmd)
     }
-    if !current {
+    if !active {
+        ui.label("Noch ist kein Profil aktiv. Zuerst oben „Aktivieren“ wählen.");
+    } else if !current {
         ui.label("Was du unten bearbeitest, ist noch nicht aktiviert. Beim Start gilt das aktive Profil.");
     }
     let sides = launcher.sides(g);
@@ -266,7 +268,7 @@ mod tests {
         launcher.arrived(game.root.clone(), vec![side]);
         let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
             let places = (Some(Path::new("/a/dlss-manager")), Path::new("/d"));
-            launcher_card(ui, &game, &launcher, places, true).unwrap()
+            launcher_card(ui, &game, &launcher, places, (true, true)).unwrap()
         });
         out.textures_delta.clear();
         let mut list = Vec::new();
